@@ -37,7 +37,7 @@ export function PosterCard(props: {
         >
           <Image
             src={props.posterUrl}
-            style={{ width: cardWidth, height: posterHeight, resizeMode: "cover" }}
+            style={{ width: cardWidth, height: posterHeight, objectFit: "cover" }}
           />
         </If>
 
@@ -72,15 +72,13 @@ export function PosterCard(props: {
       <View style={{ width: cardWidth, gap: 2 }}>
         <Text
           class="text-foreground font-semibold"
-          style={{ fontSize: 13 }}
-          numberOfLines={1}
+          style={{ fontSize: 13, numberOfLines: 1 }}
         >
           {props.item.title}
         </Text>
         <Text
           class="text-muted-foreground"
-          style={{ fontSize: 11 }}
-          numberOfLines={1}
+          style={{ fontSize: 11, numberOfLines: 1 }}
         >
           {props.item.subtitleText}
         </Text>
@@ -120,7 +118,7 @@ export function ContinueWatchingCard(props: {
         >
           <Image
             src={props.posterUrl}
-            style={{ width, height, resizeMode: "cover" }}
+            style={{ width, height, objectFit: "cover" }}
           />
         </If>
 
@@ -163,10 +161,10 @@ export function ContinueWatchingCard(props: {
       </View>
 
       <View style={{ width, gap: 2 }}>
-        <Text class="text-foreground font-semibold" style={{ fontSize: 13 }} numberOfLines={1}>
+        <Text class="text-foreground font-semibold" style={{ fontSize: 13, numberOfLines: 1 }}>
           {props.item.displayTitle}
         </Text>
-        <Text class="text-muted-foreground" style={{ fontSize: 11 }} numberOfLines={1}>
+        <Text class="text-muted-foreground" style={{ fontSize: 11, numberOfLines: 1 }}>
           {props.item.subtitleText}
         </Text>
       </View>

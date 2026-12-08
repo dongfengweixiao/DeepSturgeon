@@ -21,8 +21,7 @@ function NavItem(props: {
     >
       <Text
         class={props.active ? "text-primary font-semibold" : "text-foreground/90 font-medium"}
-        style={{ fontSize: 14 }}
-        numberOfLines={1}
+        style={{ fontSize: 14, numberOfLines: 1 }}
       >
         {props.label}
       </Text>
@@ -145,10 +144,10 @@ export function SidebarNav(): JSX.Element {
           class="bg-secondary/70 rounded-lg px-3 py-2"
           style={{ gap: 2 }}
         >
-          <Text class="text-foreground font-medium" style={{ fontSize: 12 }} numberOfLines={1}>
+          <Text class="text-foreground font-medium" style={{ fontSize: 12, numberOfLines: 1 }}>
             {store.user()?.username ?? "飞牛用户"}
           </Text>
-          <Text class="text-muted-foreground" style={{ fontSize: 10 }} numberOfLines={1}>
+          <Text class="text-muted-foreground" style={{ fontSize: 10, numberOfLines: 1 }}>
             {store.session()?.baseUrl ?? ""}
           </Text>
         </View>

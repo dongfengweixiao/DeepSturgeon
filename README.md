@@ -1,75 +1,93 @@
-# 潜鲟影视
+# 潜鲟影视（DeepSturgeon）
 
-A TSX app extended with Rust. `App.tsx` is the app (split it into modules under `src/` as it grows), and its Rust lives
-in `ext/`: `ext/app-native` is an [nshm](https://nsh.dev/docs/nshm) of the app's own, listed in `nsh.json` `"dependencies"` by
-path, whose `#[native_module("app-native")]` exports a component (`Badge`), a module (`Format`) and a class
-(`Counter`) that `App.tsx` imports from `app-native`.
+> 下潜至深水之静，面向飞牛影视（fnOS TV）的跨平台原生桌面客户端。
+> 基于长桥 [Native Shell (NSH)](https://github.com/longbridge/nsh)（TSX + Rust `nshm` 混合模式）与**整洁架构（Clean Architecture）**重构，重点优化 Linux（GTK 4 + GStreamer / 外部 mpv）下的稳定性、启动速度与原生交互体验。
+
+---
+
+## 声明
+
+本项目为飞牛 OS 爱好者开发的第三方影视客户端，与飞牛影视官方无关。
+
+---
+
+## 整洁架构设计
+
+项目严格遵循依赖倒置原则（内层不依赖外层）：
 
 ```text
-App.tsx              the entry
-src/                 the app's TSX modules
-ext/                 the app's Rust: one nshm crate per directory
-└── app-native/
-    ├── Cargo.toml
-    └── src/lib.rs
-nsh.json             "dependencies": { "app-native": { "path": "ext/app-native" } }
+DeepSturgeon/
+├── nsh.json                        # NSH 应用配置、深海主题设计 Token 与 Rust nshm 依赖
+├── App.tsx                         # 组合根与桌面窗口挂载
+├── App.test.tsx                    # NSH 无头 UI 与原生桥接集成测试
+├── ext/
+│   └── app-native/                 # Rust nshm 原生扩展 Crate
+│       ├── Cargo.toml
+│       └── src/
+│           ├── lib.rs              # #[native_module("app-native")] 导出注册
+│           ├── auth.rs             # FnAuth：飞牛 Authx MD5 签名与 IP 哈希
+│           ├── crypto.rs           # PasswordVault：AES-256-GCM + HKDF-SHA256 加密与内存零化
+│           ├── proxy.rs            # MediaProxy：127.0.0.1 本地鉴权代理（Range 206 + HLS 重写）
+│           └── launcher.rs         # ExternalPlayer：本地 mpv 探测与分离启动
+└── src/
+    ├── domain/                     # 领域层（纯 TypeScript，零框架/IO 依赖）
+    │   ├── entities/               # MediaItem / MediaDetail / PlaybackSession / AuthSession / AppSettings
+    │   ├── errors/                 # DomainError & Result<T>
+    │   ├── repositories/           # 仓储抽象接口
+    │   └── services/               # 原生能力与播放器引擎端口定义
+    ├── application/                # 应用层（用例编排与依赖注入容器）
+    │   ├── container.ts            # DI 组合容器
+    │   └── usecases/               # Auth / Home / Library / Detail / Playback / Settings 用例
+    ├── infrastructure/             # 基础设施层（具体适配实现）
+    │   ├── config/                 # 飞牛 API 端点与常量
+    │   ├── mappers/                # DTO -> Domain 映射器
+    │   ├── native/                 # Rust nshm 端口适配器
+    │   ├── network/                # FnHttpClient（fetch + Authx 签名 + 重试 + 错误规整）
+    │   ├── player/                 # 播放器引擎注册表（NSH 原生 / 外部 mpv / 预留 libmpv nshm 位）
+    │   ├── repositories/           # 仓储实现与内存 TTL LRU 缓存
+    │   └── storage/                # NSH Storage 键值存储适配
+    └── presentation/               # 表现层（NSH 响应式 Signal + TSX 界面）
+        ├── router/                 # 栈式声明路由
+        ├── state/                  # 全局响应式 AppStore
+        ├── components/             # 深海设计系统组件与海报卡片
+        └── screens/                # 登录、首页、媒体库、搜索、收藏、电影/剧集/演职员详情、播放器、设置
 ```
 
-Add another crate with `cargo new --lib ext/<name>` and `nsh add --path ext/<name>`.
+---
 
-```sh
-nsh run                      # this machine's backend; --target ios, android, web, macos, linux, windows or gpui
-nsh check                    # type checks App.tsx against the declarations generated from it
-nsh test                     # App.test.tsx, headless (cargo test in ext/<crate> for the Rust); --target to run it on a platform
-nsh package --target web     # or ios, android, macos, linux, windows
-```
+## 核心特性（首期闭环）
 
-`nsh` describes the crate's exports with a small program of the crate and builds the app's hosts with it linked in.
-TSX edits are hot updates; Rust edits rebuild and restart the app. The first build writes the crate's TypeScript declarations into
-`.nsh/types/app-native.d.ts`, doc comments included.
+- **Linux GTK 4 原生渲染**：基于长桥 NSH 框架，告别 Flutter Linux 窗口/输入法/渲染顽疾。
+- **双模式登录与安全凭证库**：支持 NAS 直连（HTTP/HTTPS）与 FN ID 中继登录；记住密码采用 Rust `AES-256-GCM + HKDF-SHA256` 认证加密与内存零化。
+- **Rust 本地鉴权流媒体代理**：后台按需监听 `127.0.0.1:<随机端口>`（带随机会话密钥），自动为 `<Image>`、`<Video>` 注入 `Authorization` / `Cookie` 请求头，完整支持 HTTP 206 `Range` 拖动和 `.m3u8` 播放列表重写。
+- **抽象播放内核**：
+  - 默认内置 **NSH 原生 `<Video>`**（Linux 下使用 GStreamer），支持原画直链播放与失败自动回退 HLS 转码、倍速、清晰度切换、进度定时同步、剧集连播与全套快捷键（`Space` / `←` / `→` / `M` / `F` / `Esc`）。
+  - 支持一键唤起本地 **外部 `mpv` 播放器**（自动传递鉴权头、片名与续播进度）。
+  - 架构层已预留 **`libmpv-nshm`** 嵌入式扩展位，方便二期通过 Rust `nshm` + `nsh-gpu` 深度接入。
 
-A function or a member runs the way its Rust signature says: one that is not `async` runs inside the TSX call and
-returns its value (`Format.times(2)`, `counter.count`); an `async fn` returns a Promise and runs as a task with NSH's
-services; a module function taking `cx: &mut ModuleCx` reaches the platform in order with the UI and returns a Promise.
-Register more in `ext/app-native/src/lib.rs` with `registry.register::<…>()` (components), `registry.module::<…>()` and
-`registry.class::<…>()`.
+---
 
-The `nsh` commands build the app's hosts with the nshm linked in, from the NSH crates its `Cargo.toml` depends on: crates.io's at the version of the
-`nsh` you run (keep the `nsh-*` dependencies at that version when you upgrade `nsh`), or an NSH checkout's by path.
+## 开发与运行
 
-## A title bar of your own
+### 环境依赖（Linux）
 
-The window keeps the system's title bar. To draw your own in its place (the window's background up to its top edge,
-your controls beside the window's), hide the system's and lay out a `TitleBar` row at the top: it moves the window
-and keeps its content clear of the window controls where it meets them, so a bar over each pane of a split view only
-steps aside on the pane at the window's edge.
+- [NSH CLI](https://nsh.dev/)（`curl -fsSL https://nsh.dev/install.sh | sh`）
+- Rust 工具链（`cargo` / `rustc`）
+- GTK 4（≥ 4.14）与 GStreamer 运行时（Arch Linux：`gtk4`、`gstreamer`、`gst-plugins-good`、`gst-plugins-bad`、`gst-libav`）
+- 可选：`mpv`（用于外部播放器硬解）
 
-```tsx
-import { mount, Text, View } from "nsh";
-import { TitleBar } from "nsh/base";
-import { Window } from "nsh/desktop";
+### 常用命令
 
-mount(() => (
-  <Window id="main" titleBar={{ style: "hidden" }}>
-    <View class="flex-1">
-      <TitleBar class="h-11 border-b border-border">
-        <Text class="px-3 font-semibold">潜鲟影视</Text>
-      </TitleBar>
-    </View>
-  </Window>
-));
-```
+```bash
+# 类型检查 + Rust 扩展检查
+nsh check .
 
-Its own padding goes on a view inside it; see [TitleBar](https://nsh.dev/elements/title-bar).
+# 运行 Rust 单元测试 + NSH 无头集成测试
+nsh test .
 
-NSH-generated files stay in `.nsh/`: runner sources in `.nsh/rust/` and default packages in `.nsh/out/`.
-Cargo keeps its normal `target/` directory and respects your existing `CARGO_TARGET_DIR`.
+# 启动 Linux 原生开发窗口（支持热重载）
+nsh run .
 
-We recommend building with [huacnlee/cargo](https://github.com/huacnlee/cargo), the Cargo NSH is developed with: a
-drop-in fork that builds each dependency once for all your projects and Git worktrees and keeps its build directory
-under a size limit on its own, with nothing to configure. It builds under `~/.cargo/targets/` and still puts the
-binaries in `target/`; it replaces `~/.cargo/bin/cargo`, and its README says how to put rustup's back.
-
-```sh
-curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh     # Windows: irm https://huacnlee.github.io/cargo/install.ps1 | iex
+# 构建发布产物
+nsh build . --release
 ```
