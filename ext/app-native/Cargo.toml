@@ -12,6 +12,7 @@ nsh-base = "0.8.1"
 aes-gcm = "0.10"
 base64 = "0.22"
 hkdf = "0.12"
+log = "0.4"
 md-5 = "0.10"
 percent-encoding = "2.3"
 rand = "0.8"
@@ -21,3 +22,9 @@ sha2 = "0.10"
 ureq = "2.12"
 url = "2.5"
 zeroize = "1.8"
+
+[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+nsh-erika = { git = "https://github.com/KOPZWMZ/nsh_erika", tag = "v0.3.2" }
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/AimesSoft/liberika", tag = "v0.3.8" }

@@ -1,6 +1,7 @@
-import { FnAuth, MediaProxy, PasswordVault } from "app-native";
+import { ErikaEngine, FnAuth, MediaProxy, PasswordVault } from "app-native";
 import { expect, open, test } from "nsh/test";
 import { normalizeBaseUrl } from "./src/application/usecases/authUseCases";
+import { PlayerEngineRegistry } from "./src/infrastructure/player/playerEngineRegistry";
 import { formatBitrate, formatBytes, formatDuration } from "./src/presentation/utils/formatters";
 
 test("renders DeepSturgeon login screen and switches login mode", async () => {
@@ -39,6 +40,20 @@ test("Rust nshm bridge: FnAuth, PasswordVault, and MediaProxy", async () => {
   expect(proxiedImg).toContain(`http://127.0.0.1:${port}/p/`);
   expect(proxiedImg).toContain("&w=360");
   MediaProxy.clear();
+
+  expect(typeof ErikaEngine.available()).toBe("boolean");
+  expect(ErikaEngine.available()).toBe(true);
+
+  const registry = new PlayerEngineRegistry(
+    { isErikaAvailable: () => true },
+    {
+      detectMpv: () => ({ available: true, version: "mpv 0.41.0" }),
+      launchMpv: () => ({ launched: true, message: "ok" }),
+    },
+  );
+  const engines = registry.listEngines();
+  expect(engines[0]?.id).toBe("erika-native");
+  expect(engines[0]?.available).toBe(true);
 });
 
 test("application URL normalization and formatters", async () => {

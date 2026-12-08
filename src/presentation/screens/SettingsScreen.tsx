@@ -260,6 +260,12 @@ export function SettingsScreen(): JSX.Element {
           运行时诊断
         </Text>
         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          Erika 硬解内核（nsh-erika）：
+          {store.container.embeddedEngine.isErikaAvailable()
+            ? "已启用（零拷贝 dma-buf / D3D11 + VA-API + libass）"
+            : "当前平台未启用（使用系统原生 <Video>）"}
+        </Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
           Rust 本地鉴权代理（127.0.0.1）：
           {proxyStatus().running ? `运行中 · 端口 ${proxyStatus().port}` : "待机（登录后自动激活）"}
         </Text>

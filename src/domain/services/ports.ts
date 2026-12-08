@@ -41,6 +41,10 @@ export interface ExternalPlayerPort {
   launchMpv(request: ExternalLaunchRequest): ExternalLaunchResult;
 }
 
+export interface EmbeddedVideoEnginePort {
+  isErikaAvailable(): boolean;
+}
+
 export interface PlayerEngineRegistryPort {
   listEngines(mpvPath?: string): readonly PlaybackEngineDescriptor[];
   getEngine(id: PlaybackEngineId, mpvPath?: string): PlaybackEngineDescriptor;

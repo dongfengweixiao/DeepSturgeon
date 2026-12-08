@@ -15,7 +15,7 @@ export interface AppSettings {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   themeMode: "dark",
-  preferredEngine: "native-video",
+  preferredEngine: "erika-native",
   preferDirectLink: true,
   forceH264: false,
   forceSdr: false,

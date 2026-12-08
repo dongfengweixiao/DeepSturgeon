@@ -1,28 +1,45 @@
 //! DeepSturgeon (潜鲟影视) native Rust `nshm` crate.
 //!
-//! Exports four clean native modules to TSX (`import { ... } from "app-native"`):
+//! Exports clean native modules & components to TSX (`import { ... } from "app-native"`):
 //! - `FnAuth`: FnOfficial `Authx` signing & MD5 hashing
 //! - `PasswordVault`: AES-256-GCM + HKDF-SHA256 credential encryption with zeroize
-//! - `MediaProxy`: Loopback HTTP proxy injecting Auth/Cookie + Range 206 + HLS rewrite
+//! - `MediaProxy`: Loopback HTTP proxy injecting Auth/Cookie + Range 206 + HEAD emulation + HLS rewrite
 //! - `ExternalPlayer`: Local `mpv` detection and detached playback launcher
+//! - `ErikaEngine` & `ErikaPlayerView`: Hardware-accelerated `nsh-erika` video player (Linux/Windows)
 
 mod auth;
 mod crypto;
+mod erika_view;
 mod launcher;
 mod proxy;
 
 use auth::FnAuth;
 use crypto::PasswordVault;
+use erika_view::{ErikaEngine, ErikaPlayerView};
 use launcher::ExternalPlayer;
 use nsh_core::prelude::*;
 use proxy::MediaProxy;
 
-/// Registers DeepSturgeon's native modules under `"app-native"`.
+/// Registers DeepSturgeon's native modules and components under `"app-native"`.
 #[native_module("app-native")]
 fn native(registry: &mut Registry) {
     registry
         .module::<FnAuth>()
         .module::<PasswordVault>()
         .module::<MediaProxy>()
-        .module::<ExternalPlayer>();
+        .module::<ExternalPlayer>()
+        .module::<ErikaEngine>()
+        .register::<ErikaPlayerView>();
+}
+
+#[cfg(target_os = "linux")]
+#[native_components(linux)]
+fn register_components_linux(components: &nsh_erika::PlatformComponents) {
+    nsh_erika::register(components);
+}
+
+#[cfg(target_os = "windows")]
+#[native_components(windows)]
+fn register_components_windows(components: &nsh_erika::PlatformComponents) {
+    nsh_erika::register(components);
 }

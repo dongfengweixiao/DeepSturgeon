@@ -1,10 +1,16 @@
 import {
+  ErikaPlayerView,
+  type ErikaTrackPayload,
+} from "app-native";
+import {
+  batch,
   cleanup,
   effect,
   keymap,
   Scroll,
   signal,
   Text,
+  untracked,
   Video,
   type VideoRef,
   View,
@@ -21,6 +27,20 @@ import { ActionButton, EmptyView, LoadingView, TagChip } from "../components/uiP
 import { AppStoreContext } from "../state/appStore";
 import { formatBitrate, formatDuration } from "../utils/formatters";
 
+function formatTrackLabel(track: ErikaTrackPayload, index: number, fallbackPrefix: string): string {
+  const parts: string[] = [];
+  if (track.title && track.title.trim()) {
+    parts.push(track.title.trim());
+  }
+  if (track.language && track.language.trim()) {
+    parts.push(track.language.trim().toUpperCase());
+  }
+  if (track.codec && track.codec.trim()) {
+    parts.push(track.codec.trim().toUpperCase());
+  }
+  return parts.length > 0 ? parts.join(" · ") : `${fallbackPrefix} ${index + 1}`;
+}
+
 export function PlayerScreen(props: {
   guid: string;
   mediaGuid?: string;
@@ -28,6 +48,10 @@ export function PlayerScreen(props: {
   subtitleGuid?: string;
 }): JSX.Element {
   const store = AppStoreContext();
+  // Engine choice is fixed for this PlayerScreen instance so ErikaPlayerView stays stably mounted.
+  const useErika =
+    store.container.embeddedEngine.isErikaAvailable() &&
+    store.settings().preferredEngine !== "native-video";
 
   const currentGuid = signal<string>(props.guid);
   const loading = signal<boolean>(true);
@@ -41,28 +65,57 @@ export function PlayerScreen(props: {
   const currentTime = signal<number>(0);
   const duration = signal<number>(0);
   const buffering = signal<boolean>(false);
+  const playerState = signal<string>("idle");
   const isFullscreen = signal<boolean>(false);
   const showEpisodes = signal<boolean>(false);
   const showQualityPanel = signal<boolean>(false);
+  const showTrackPanel = signal<boolean>(false);
   const hasFallenBackToHls = signal<boolean>(false);
+
+  // Erika persistent props (updated atomically via batch)
+  const erikaSrc = signal<string>("");
+  const erikaHeadersJson = signal<string>("");
+  const erikaStartMs = signal<number>(0);
+  const erikaOpenSeq = signal<number>(0);
+  const erikaSeekSeq = signal<number>(0);
+  const erikaSeekMs = signal<number>(0);
+  const erikaAudioTrackSeq = signal<number>(0);
+  const erikaAudioTrackId = signal<number>(-1);
+  const erikaSubtitleTrackSeq = signal<number>(0);
+  const erikaSubtitleTrackId = signal<number>(-1);
+
+  const embeddedTracks = signal<readonly ErikaTrackPayload[]>([]);
+  const selectedAudioId = signal<number | null>(null);
+  const selectedSubtitleId = signal<number | null>(null);
 
   let videoRef: VideoRef | null = null;
   let pendingInitialSeek = 0;
   let lastReportedSecond = -1;
+  let loadSeq = 0;
+  let isScrubbing = false;
+
+  const audioTracks = () => embeddedTracks().filter((t) => t.kind === "audio");
+  const subtitleTracks = () => embeddedTracks().filter((t) => t.kind === "subtitle");
 
   async function loadMedia(
     targetGuid: string,
     opts?: { quality?: QualityOption | null; forceHls?: boolean },
   ): Promise<void> {
+    const seq = ++loadSeq;
     const prev = session();
     if (prev) {
       void store.container.playback.reportProgress(prev, currentTime());
       void store.container.playback.quitSession(prev);
     }
 
-    loading.set(true);
-    error.set(null);
-    buffering.set(false);
+    batch(() => {
+      loading.set(true);
+      error.set(null);
+      buffering.set(false);
+      embeddedTracks.set([]);
+      selectedAudioId.set(null);
+      selectedSubtitleId.set(null);
+    });
 
     const res = await store.container.playback.resolveSession({
       itemGuid: targetGuid,
@@ -74,23 +127,54 @@ export function PlayerScreen(props: {
       settings: store.settings(),
     });
 
-    loading.set(false);
-    if (!res.ok) {
-      error.set(res.error.message);
+    // Ignore stale async resolution if user already switched item/quality.
+    if (seq !== loadSeq) {
       return;
     }
 
-    session.set(res.value);
-    duration.set(res.value.durationSeconds);
-    currentTime.set(res.value.source.startSeconds);
-    pendingInitialSeek = res.value.source.startSeconds;
-    lastReportedSecond = res.value.source.startSeconds;
-    paused.set(false);
+    if (!res.ok) {
+      batch(() => {
+        loading.set(false);
+        error.set(res.error.message);
+      });
+      return;
+    }
+
+    const resolved = res.value;
+    pendingInitialSeek = resolved.source.startSeconds;
+    lastReportedSecond = resolved.source.startSeconds;
+
+    // For Erika: direct links stream directly from fnOS via reqwest HttpRangeSource
+    // with custom headers; HLS playlists go through our local Rust proxy so sub-playlists
+    // and segments inherit auth headers seamlessly.
+    const nextErikaUrl = resolved.source.isDirectLink
+      ? resolved.source.directUrl
+      : resolved.source.proxiedUrl;
+    const nextErikaHeaders = resolved.source.isDirectLink
+      ? JSON.stringify(resolved.source.httpHeaders)
+      : "";
+
+    batch(() => {
+      loading.set(false);
+      session.set(resolved);
+      duration.set(resolved.durationSeconds);
+      currentTime.set(resolved.source.startSeconds);
+      paused.set(false);
+      if (useErika) {
+        erikaSrc.set(nextErikaUrl);
+        erikaHeadersJson.set(nextErikaHeaders);
+        erikaStartMs.set(Math.max(0, Math.floor(resolved.source.startSeconds * 1000)));
+        erikaOpenSeq.update((n) => n + 1);
+      }
+    });
   }
 
   effect(() => {
-    hasFallenBackToHls.set(false);
-    void loadMedia(currentGuid());
+    const guid = currentGuid();
+    untracked(() => {
+      hasFallenBackToHls.set(false);
+      void loadMedia(guid);
+    });
   });
 
   // Periodic playback progress sync every 15s
@@ -104,6 +188,7 @@ export function PlayerScreen(props: {
   }, 15000);
 
   cleanup(() => {
+    loadSeq += 1;
     clearInterval(progressTimer);
     const active = session();
     if (active) {
@@ -123,7 +208,30 @@ export function PlayerScreen(props: {
     const maxDur = duration() || session()?.durationSeconds || 0;
     const target = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
     currentTime.set(target);
-    videoRef?.seek(target);
+    if (useErika) {
+      batch(() => {
+        erikaSeekMs.set(Math.floor(target * 1000));
+        erikaSeekSeq.update((n) => n + 1);
+      });
+    } else {
+      videoRef?.seek(target);
+    }
+  }
+
+  function selectEmbeddedAudio(trackId: number | null): void {
+    batch(() => {
+      selectedAudioId.set(trackId);
+      erikaAudioTrackId.set(trackId === null ? -1 : trackId);
+      erikaAudioTrackSeq.update((n) => n + 1);
+    });
+  }
+
+  function selectEmbeddedSubtitle(trackId: number | null): void {
+    batch(() => {
+      selectedSubtitleId.set(trackId);
+      erikaSubtitleTrackId.set(trackId === null ? -1 : trackId);
+      erikaSubtitleTrackSeq.update((n) => n + 1);
+    });
   }
 
   function togglePause(): void {
@@ -168,6 +276,17 @@ export function PlayerScreen(props: {
       store.settings().mpvPath,
     );
     store.notify(res.message, res.launched ? "success" : "error");
+  }
+
+  function handlePlaybackEnded(): void {
+    const active = session();
+    const next = active?.nextEpisode;
+    if (next && store.settings().autoPlayNextEpisode) {
+      store.notify(`即将自动播放下一集：第 ${next.episodeNumber} 集`, "info");
+      currentGuid.set(next.guid);
+    } else {
+      paused.set(true);
+    }
   }
 
   function handleVideoError(errMsg: string): void {
@@ -239,6 +358,12 @@ export function PlayerScreen(props: {
         </View>
 
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View class="px-2.5 py-1 rounded-full bg-secondary border border-border">
+            <Text class="text-muted-foreground font-semibold" style={{ fontSize: 11 }}>
+              {useErika ? "Erika 硬解" : "原生 <Video>"}
+            </Text>
+          </View>
+
           <If when={session() !== null}>
             <View class="px-2.5 py-1 rounded-full bg-secondary border border-border">
               <Text class="text-primary font-semibold" style={{ fontSize: 11 }}>
@@ -293,78 +418,149 @@ export function PlayerScreen(props: {
       {/* Main video canvas + optional episode drawer */}
       <View style={{ flex: 1, flexDirection: "row" }}>
         <View style={{ flex: 1, position: "relative", backgroundColor: "#000000" }}>
-          <If when={!loading()} else={<LoadingView message="正在协商音视频流并建立本地代理…" />}>
-            <If
-              when={!error() && session() !== null}
-              else={
-                <EmptyView
-                  title="视频加载受阻"
-                  description={error() ?? "未获取到有效播放流"}
-                  actionLabel="使用外部 mpv 播放"
-                  onAction={() => void handleLaunchMpv()}
-                />
-              }
-            >
+          {useErika ? (
+            // Keep <ErikaPlayerView> permanently mounted so GPU/decoder engine never
+            // recreates on loading/session/episode changes.
+            <ErikaPlayerView
+              src={erikaSrc()}
+              headersJson={erikaHeadersJson()}
+              startMs={erikaStartMs()}
+              openSeq={erikaOpenSeq()}
+              playing={!paused()}
+              muted={muted()}
+              volume={volume()}
+              rate={rate()}
+              seekSeq={erikaSeekSeq()}
+              seekMs={erikaSeekMs()}
+              audioTrackSeq={erikaAudioTrackSeq()}
+              audioTrackId={erikaAudioTrackId()}
+              subtitleTrackSeq={erikaSubtitleTrackSeq()}
+              subtitleTrackId={erikaSubtitleTrackId()}
+              style={{ flex: 1, backgroundColor: "#000000" }}
+              onStateChange={(e) => {
+                playerState.set(e.value);
+              }}
+              onProgress={(e) => {
+                if (!isScrubbing) {
+                  currentTime.set(e.value.positionMs / 1000);
+                }
+                if (typeof e.value.durationMs === "number" && e.value.durationMs > 0) {
+                  duration.set(e.value.durationMs / 1000);
+                }
+              }}
+              onBuffering={(e) => {
+                buffering.set(e.value);
+              }}
+              onTracksChange={(e) => {
+                embeddedTracks.set(e.value);
+                const activeAudio = e.value.find((t) => t.kind === "audio" && t.selected);
+                const activeSub = e.value.find((t) => t.kind === "subtitle" && t.selected);
+                selectedAudioId.set(activeAudio ? activeAudio.id : null);
+                selectedSubtitleId.set(activeSub ? activeSub.id : null);
+              }}
+              onSelectionChange={(e) => {
+                selectedAudioId.set(e.value.audio ?? null);
+                selectedSubtitleId.set(e.value.subtitle ?? null);
+              }}
+              onEnded={() => handlePlaybackEnded()}
+              onError={(e) => handleVideoError(e.value)}
+            />
+          ) : (
+            <If when={!loading() && !error() && session() !== null}>
               <If when={session()}>
                 {(active) => (
-                  <View style={{ flex: 1, position: "relative" }}>
-                    <Video
-                      ref={(node) => {
-                        videoRef = node;
-                      }}
-                      src={active().source.proxiedUrl}
-                      paused={paused()}
-                      muted={muted()}
-                      volume={volume()}
-                      rate={rate()}
-                      controls={false}
-                      style={{ flex: 1, backgroundColor: "#000000" }}
-                      onLoad={(e) => {
-                        if (e.duration > 0) duration.set(e.duration);
-                        if (pendingInitialSeek > 3) {
-                          const target = pendingInitialSeek;
-                          pendingInitialSeek = 0;
-                          videoRef?.seek(target);
-                        }
-                      }}
-                      onProgress={(e) => {
+                  <Video
+                    ref={(node) => {
+                      videoRef = node;
+                    }}
+                    src={active().source.proxiedUrl}
+                    paused={paused()}
+                    muted={muted()}
+                    volume={volume()}
+                    rate={rate()}
+                    controls={false}
+                    style={{ flex: 1, backgroundColor: "#000000" }}
+                    onLoad={(e) => {
+                      if (e.duration > 0) duration.set(e.duration);
+                      if (pendingInitialSeek > 3) {
+                        const target = pendingInitialSeek;
+                        pendingInitialSeek = 0;
+                        videoRef?.seek(target);
+                      }
+                    }}
+                    onProgress={(e) => {
+                      if (!isScrubbing) {
                         currentTime.set(e.currentTime);
-                        if (e.duration > 0) duration.set(e.duration);
-                      }}
-                      onBuffer={(e) => buffering.set(e.isBuffering)}
-                      onEnd={() => {
-                        const next = active().nextEpisode;
-                        if (next && store.settings().autoPlayNextEpisode) {
-                          store.notify(`即将自动播放下一集：第 ${next.episodeNumber} 集`, "info");
-                          currentGuid.set(next.guid);
-                        } else {
-                          paused.set(true);
-                        }
-                      }}
-                      onError={(e) => handleVideoError(e.message)}
-                    />
-
-                    <If when={buffering()}>
-                      <View
-                        style={{
-                          position: "absolute",
-                          top: 16,
-                          right: 16,
-                          backgroundColor: "rgba(6, 13, 23, 0.85)",
-                          paddingHorizontal: 12,
-                          paddingVertical: 6,
-                          borderRadius: 8,
-                        }}
-                      >
-                        <Text class="text-primary font-medium" style={{ fontSize: 12 }}>
-                          缓冲中…
-                        </Text>
-                      </View>
-                    </If>
-                  </View>
+                      }
+                      if (e.duration > 0) duration.set(e.duration);
+                    }}
+                    onBuffer={(e) => buffering.set(e.isBuffering)}
+                    onEnd={() => handlePlaybackEnded()}
+                    onError={(e) => handleVideoError(e.message)}
+                  />
                 )}
               </If>
             </If>
+          )}
+
+          {/* Buffering / Opening indicator */}
+          <If when={!loading() && !error() && (buffering() || (useErika && playerState() === "opening"))}>
+            <View
+              style={{
+                position: "absolute",
+                top: 16,
+                right: 16,
+                backgroundColor: "rgba(6, 13, 23, 0.85)",
+                paddingHorizontal: 12,
+                paddingVertical: 6,
+                borderRadius: 8,
+              }}
+            >
+              <Text class="text-primary font-medium" style={{ fontSize: 12 }}>
+                {playerState() === "opening" ? "正在打开媒体流…" : "缓冲中…"}
+              </Text>
+            </View>
+          </If>
+
+          {/* Loading overlay */}
+          <If when={loading()}>
+            <View
+              style={{
+                position: "absolute",
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
+                backgroundColor: "rgba(2, 6, 13, 0.92)",
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              <LoadingView message="正在协商音视频流并初始化硬件解码…" />
+            </View>
+          </If>
+
+          {/* Error overlay */}
+          <If when={!loading() && (Boolean(error()) || session() === null)}>
+            <View
+              style={{
+                position: "absolute",
+                top: 0,
+                right: 0,
+                bottom: 0,
+                left: 0,
+                backgroundColor: "rgba(2, 6, 13, 0.95)",
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              <EmptyView
+                title="视频加载受阻"
+                description={error() ?? "未获取到有效播放流"}
+                actionLabel="使用外部 mpv 播放"
+                onAction={() => void handleLaunchMpv()}
+              />
+            </View>
           </If>
         </View>
 
@@ -415,6 +611,53 @@ export function PlayerScreen(props: {
           </View>
         </If>
       </View>
+
+      {/* Embedded Audio & Subtitle track picker strip (Erika) */}
+      <If when={useErika && showTrackPanel() && (audioTracks().length > 0 || subtitleTracks().length > 0)}>
+        <View
+          class="bg-card border-t border-border"
+          style={{ paddingHorizontal: 20, paddingVertical: 10, gap: 10 }}
+        >
+          <If when={audioTracks().length > 0}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <Text class="text-muted-foreground font-medium" style={{ fontSize: 12 }}>
+                音轨：
+              </Text>
+              <Each of={audioTracks()} key={(t) => t.id}>
+                {(t, idx) => (
+                  <TagChip
+                    label={formatTrackLabel(t(), idx(), "音轨")}
+                    selected={selectedAudioId() === t().id}
+                    onPress={() => selectEmbeddedAudio(t().id)}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
+
+          <If when={subtitleTracks().length > 0}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+              <Text class="text-muted-foreground font-medium" style={{ fontSize: 12 }}>
+                字幕（libass）：
+              </Text>
+              <TagChip
+                label="关闭字幕"
+                selected={selectedSubtitleId() === null}
+                onPress={() => selectEmbeddedSubtitle(null)}
+              />
+              <Each of={subtitleTracks()} key={(t) => t.id}>
+                {(t, idx) => (
+                  <TagChip
+                    label={formatTrackLabel(t(), idx(), "字幕")}
+                    selected={selectedSubtitleId() === t().id}
+                    onPress={() => selectEmbeddedSubtitle(t().id)}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
+        </View>
+      </If>
 
       {/* Quality picker popover strip */}
       <If when={showQualityPanel() && (session()?.streamInfo.qualities.length ?? 0) > 0}>
@@ -476,10 +719,12 @@ export function PlayerScreen(props: {
               thumbClass="w-3.5 h-3.5 rounded-full bg-primary"
               onChange={(e) => {
                 if (typeof e.value === "number") {
+                  isScrubbing = true;
                   currentTime.set(e.value);
                 }
               }}
               onChangeEnd={(e) => {
+                isScrubbing = false;
                 if (typeof e.value === "number") {
                   seekTo(e.value);
                 }
@@ -525,6 +770,19 @@ export function PlayerScreen(props: {
           </View>
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            {/* Embedded Audio / Subtitle selector (Erika) */}
+            <If when={useErika && (audioTracks().length > 0 || subtitleTracks().length > 0)}>
+              <ActionButton
+                label={`音轨/字幕`}
+                variant={showTrackPanel() ? "secondary" : "ghost"}
+                small
+                onPress={() => {
+                  showQualityPanel.set(false);
+                  showTrackPanel.set(!showTrackPanel());
+                }}
+              />
+            </If>
+
             {/* Speed cycle */}
             <ActionButton
               label={`${rate()}x`}
@@ -541,9 +799,12 @@ export function PlayerScreen(props: {
             <If when={(session()?.streamInfo.qualities.length ?? 0) > 0}>
               <ActionButton
                 label={session()?.source.quality?.resolution ?? "原画"}
-                variant="ghost"
+                variant={showQualityPanel() ? "secondary" : "ghost"}
                 small
-                onPress={() => showQualityPanel.set(!showQualityPanel())}
+                onPress={() => {
+                  showTrackPanel.set(false);
+                  showQualityPanel.set(!showQualityPanel());
+                }}
               />
             </If>
 

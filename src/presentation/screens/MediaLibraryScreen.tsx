@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import type {
   BrowseQuery,
@@ -84,13 +84,15 @@ export function MediaLibraryScreen(props: {
   });
 
   effect(() => {
-    // Track reactive filter changes
+    // Track reactive filter changes only; prevent loadPage from tracking internal state signals.
     sortColumn();
     sortType();
     selectedGenre();
     selectedResolution();
     selectedWatched();
-    void loadPage(1, false);
+    untracked(() => {
+      void loadPage(1, false);
+    });
   });
 
   const hasMore = () => items().length < total();

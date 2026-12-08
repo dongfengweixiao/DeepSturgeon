@@ -1,4 +1,4 @@
-import { effect, Image, Scroll, signal, Text, View } from "nsh";
+import { effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import type { PersonDetailBundle } from "../../application/usecases/detailUseCases";
 import { PosterCard } from "../components/PosterCard";
@@ -24,7 +24,9 @@ export function PersonDetailScreen(props: { guid: string }): JSX.Element {
   }
 
   effect(() => {
-    void load();
+    untracked(() => {
+      void load();
+    });
   });
 
   return (

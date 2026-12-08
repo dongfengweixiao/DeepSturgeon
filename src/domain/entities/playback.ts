@@ -8,7 +8,7 @@ import type {
   VideoTrack,
 } from "./media";
 
-export type PlaybackEngineId = "native-video" | "external-mpv" | "libmpv-nshm";
+export type PlaybackEngineId = "erika-native" | "native-video" | "external-mpv";
 
 export interface PlaybackEngineDescriptor {
   readonly id: PlaybackEngineId;
@@ -48,6 +48,7 @@ export interface StreamPlaybackInfo {
 export interface ResolvedPlaybackSource {
   readonly directUrl: string;
   readonly proxiedUrl: string;
+  readonly httpHeaders: Readonly<Record<string, string>>;
   readonly rawPlayLink: string | null;
   readonly playRecordLink: string;
   readonly isDirectLink: boolean;

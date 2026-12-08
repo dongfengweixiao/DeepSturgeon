@@ -3,37 +3,44 @@ import type {
   PlaybackEngineId,
 } from "../../domain/entities/playback";
 import type {
+  EmbeddedVideoEnginePort,
   ExternalPlayerPort,
   PlayerEngineRegistryPort,
 } from "../../domain/services/ports";
 
 export class PlayerEngineRegistry implements PlayerEngineRegistryPort {
-  constructor(private readonly externalPlayer: ExternalPlayerPort) {}
+  constructor(
+    private readonly embeddedEngine: EmbeddedVideoEnginePort,
+    private readonly externalPlayer: ExternalPlayerPort,
+  ) {}
 
   listEngines(mpvPath?: string): readonly PlaybackEngineDescriptor[] {
+    const erikaAvailable = this.embeddedEngine.isErikaAvailable();
     const mpv = this.externalPlayer.detectMpv(mpvPath);
     return [
       {
-        id: "native-video",
-        label: "NSH 原生播放器",
-        description: "内置 GTK4 / GStreamer 原生渲染，结合本地鉴权代理实现直链与 HLS 无缝播放",
-        available: true,
+        id: "erika-native",
+        label: "潜鲟 Erika 硬解内核（推荐）",
+        description: erikaAvailable
+          ? "基于 nsh-erika (FFmpeg + VA-API/D3D11 + 零拷贝 dma-buf + libass 字幕)，直链高码率、多音轨与内嵌字幕开箱即用"
+          : "当前平台暂未提供 nsh-erika 原生渲染通道，已自动回退至系统原生播放器",
+        available: erikaAvailable,
+        reason: erikaAvailable ? undefined : "仅支持 Linux / Windows",
       },
       {
         id: "external-mpv",
         label: "外部 mpv 播放器",
         description: mpv.available
-          ? `检测到本地 mpv（${mpv.version}），支持 GPU 硬解、HDR/杜比视界与 PGS/ASS 全格式字幕`
+          ? `检测到本地 mpv（${mpv.version}），支持独立窗口 GPU 硬解、HDR/杜比视界与全格式字幕`
           : "未在 PATH 或指定路径检测到 mpv，可安装 mpv 后一键唤起",
         available: mpv.available,
         reason: mpv.available ? undefined : "未检测到 mpv 可执行文件",
       },
       {
-        id: "libmpv-nshm",
-        label: "内置 libmpv 扩展（预留）",
-        description: "面向下一阶段通过 Rust nshm + nsh-gpu 嵌入 libmpv 的架构扩展位",
-        available: false,
-        reason: "架构接口已就绪，计划于二期接入",
+        id: "native-video",
+        label: "NSH 系统原生 <Video>",
+        description: "系统内置媒体控件（macOS / iOS 推荐；Linux 需安装 gvfs 支持 HTTP 流）",
+        available: true,
       },
     ];
   }

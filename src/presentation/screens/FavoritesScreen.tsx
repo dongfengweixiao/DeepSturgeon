@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
 import type { MediaItem } from "../../domain/entities/media";
 import { PosterCard } from "../components/PosterCard";
@@ -44,7 +44,9 @@ export function FavoritesScreen(): JSX.Element {
   }
 
   effect(() => {
-    void loadPage(1, false);
+    untracked(() => {
+      void loadPage(1, false);
+    });
   });
 
   return (

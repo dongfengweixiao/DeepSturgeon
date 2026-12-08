@@ -1,4 +1,4 @@
-import { effect, Image, Scroll, signal, Text, View } from "nsh";
+import { effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button } from "nsh/base";
 import type { JSX } from "nsh";
 import type { TvDetailBundle } from "../../application/usecases/detailUseCases";
@@ -37,7 +37,9 @@ export function TvDetailScreen(props: { guid: string }): JSX.Element {
   }
 
   effect(() => {
-    void load();
+    untracked(() => {
+      void load();
+    });
   });
 
   async function selectSeason(seasonGuid: string): Promise<void> {

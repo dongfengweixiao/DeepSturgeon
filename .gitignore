@@ -1,4 +1,6 @@
 .nsh/
+.vendor/
+.cargo/config.toml
 target/
 ext/*/target/
 dist/

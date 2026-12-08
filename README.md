@@ -1,7 +1,7 @@
 # 潜鲟影视（DeepSturgeon）
 
 > 下潜至深水之静，面向飞牛影视（fnOS TV）的跨平台原生桌面客户端。
-> 基于长桥 [Native Shell (NSH)](https://github.com/longbridge/nsh)（TSX + Rust `nshm` 混合模式）与**整洁架构（Clean Architecture）**重构，重点优化 Linux（GTK 4 + GStreamer / 外部 mpv）下的稳定性、启动速度与原生交互体验。
+> 基于长桥 [Native Shell (NSH)](https://github.com/longbridge/nsh)（TSX + Rust `nshm` 混合模式）与**整洁架构（Clean Architecture）**重构，集成 [`nsh-erika`](https://github.com/KOPZWMZ/nsh_erika) 零拷贝硬件解码内核，重点优化 Linux（GTK 4 + Vulkan dma-buf / VA-API + libass）与跨平台下的播放稳定性、启动速度与原生交互体验。
 
 ---
 
@@ -24,11 +24,14 @@ DeepSturgeon/
 │   └── app-native/                 # Rust nshm 原生扩展 Crate
 │       ├── Cargo.toml
 │       └── src/
-│           ├── lib.rs              # #[native_module("app-native")] 导出注册
+│           ├── lib.rs              # #[native_module("app-native")] 与 #[native_components] 注册
 │           ├── auth.rs             # FnAuth：飞牛 Authx MD5 签名与 IP 哈希
 │           ├── crypto.rs           # PasswordVault：AES-256-GCM + HKDF-SHA256 加密与内存零化
-│           ├── proxy.rs            # MediaProxy：127.0.0.1 本地鉴权代理（Range 206 + HLS 重写）
+│           ├── erika_view.rs       # ErikaEngine & ErikaPlayerView：nsh-erika 零拷贝硬解播放器桥接
+│           ├── proxy.rs            # MediaProxy：127.0.0.1 本地鉴权代理（Range 206 + HEAD 仿真 + HLS 重写）
 │           └── launcher.rs         # ExternalPlayer：本地 mpv 探测与分离启动
+├── scripts/
+│   └── prepare-linux-deps.sh       # 幂等构建 Linux 侧补丁版 libass 与 wgpu-hal 前置依赖
 └── src/
     ├── domain/                     # 领域层（纯 TypeScript，零框架/IO 依赖）
     │   ├── entities/               # MediaItem / MediaDetail / PlaybackSession / AuthSession / AppSettings
@@ -61,9 +64,9 @@ DeepSturgeon/
 - **双模式登录与安全凭证库**：支持 NAS 直连（HTTP/HTTPS）与 FN ID 中继登录；记住密码采用 Rust `AES-256-GCM + HKDF-SHA256` 认证加密与内存零化。
 - **Rust 本地鉴权流媒体代理**：后台按需监听 `127.0.0.1:<随机端口>`（带随机会话密钥），自动为 `<Image>`、`<Video>` 注入 `Authorization` / `Cookie` 请求头，完整支持 HTTP 206 `Range` 拖动和 `.m3u8` 播放列表重写。
 - **抽象播放内核**：
-  - 默认内置 **NSH 原生 `<Video>`**（Linux 下使用 GStreamer），支持原画直链播放与失败自动回退 HLS 转码、倍速、清晰度切换、进度定时同步、剧集连播与全套快捷键（`Space` / `←` / `→` / `M` / `F` / `Esc`）。
-  - 支持一键唤起本地 **外部 `mpv` 播放器**（自动传递鉴权头、片名与续播进度）。
-  - 架构层已预留 **`libmpv-nshm`** 嵌入式扩展位，方便二期通过 Rust `nshm` + `nsh-gpu` 深度接入。
+  - 默认内置 **潜鲟 Erika 硬解内核（`nsh-erika` / `liberika`）**：Linux 下经由 FFmpeg + VA-API 硬件解码、Vulkan 线性 `dma-buf` 零拷贝直出 `GdkDmabufTexture`、内置 `libass` 字幕与多音轨实时切换，直接附带鉴权请求头拉取原画直链，彻底摆脱系统 GTK `gvfs` 限制。
+  - 支持原画直链失败自动回退 HLS 转码、倍速、清晰度切换、进度定时同步、剧集连播与全套快捷键（`Space` / `←` / `→` / `M` / `F` / `Esc`）。
+  - 支持一键唤起本地 **外部 `mpv` 播放器**（自动传递鉴权头、片名与续播进度），并在非 Linux/Windows 平台自动回退至 **NSH 系统原生 `<Video>`**。
 
 ---
 
@@ -73,21 +76,24 @@ DeepSturgeon/
 
 - [NSH CLI](https://nsh.dev/)（`curl -fsSL https://nsh.dev/install.sh | sh`）
 - Rust 工具链（`cargo` / `rustc`）
-- GTK 4（≥ 4.14）与 GStreamer 运行时（Arch Linux：`gtk4`、`gstreamer`、`gst-plugins-good`、`gst-plugins-bad`、`gst-libav`）
-- 可选：`mpv`（用于外部播放器硬解）
+- GTK 4（≥ 4.14）、Vulkan、PulseAudio、FFmpeg、FreeType/HarfBuzz/FriBidi/Fontconfig 开发包与 `meson` / `ninja` / `patch`
+- 可选：`mpv`（用于外部播放器）
 
-### 常用命令
+### 首次准备与常用命令
 
 ```bash
-# 类型检查 + Rust 扩展检查
+# 1. Linux 首次构建前准备补丁版 libass 与 wgpu-hal（生成 .vendor/ 与 .cargo/config.toml，不入 Git）
+bash scripts/prepare-linux-deps.sh
+
+# 2. 类型检查 + Rust 扩展检查
 nsh check .
 
-# 运行 Rust 单元测试 + NSH 无头集成测试
+# 3. 运行 Rust 单元测试 + NSH 无头集成测试
 nsh test .
 
-# 启动 Linux 原生开发窗口（支持热重载）
+# 4. 启动 Linux 原生开发窗口（支持热重载）
 nsh run .
 
-# 构建发布产物
+# 5. 构建发布产物
 nsh build . --release
 ```

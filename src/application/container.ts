@@ -7,6 +7,7 @@ import { SettingsUseCases } from "./usecases/settingsUseCases";
 import type {
   AuthSignerPort,
   CredentialVaultPort,
+  EmbeddedVideoEnginePort,
   ExternalPlayerPort,
   KeyValueStorePort,
   MediaProxyPort,
@@ -14,6 +15,7 @@ import type {
 import {
   NativeAuthSigner,
   NativeCredentialVault,
+  NativeEmbeddedVideoEngine,
   NativeExternalPlayer,
   NativeMediaProxy,
 } from "../infrastructure/native/nativeAdapters";
@@ -34,6 +36,7 @@ export interface AppContainer {
   readonly playback: PlaybackUseCases;
   readonly settings: SettingsUseCases;
   readonly proxy: MediaProxyPort;
+  readonly embeddedEngine: EmbeddedVideoEnginePort;
   readonly externalPlayer: ExternalPlayerPort;
 }
 
@@ -41,6 +44,7 @@ export interface ContainerOverrides {
   signer?: AuthSignerPort;
   vault?: CredentialVaultPort;
   proxy?: MediaProxyPort;
+  embeddedEngine?: EmbeddedVideoEnginePort;
   externalPlayer?: ExternalPlayerPort;
   store?: KeyValueStorePort;
 }
@@ -49,6 +53,7 @@ export function createAppContainer(overrides: ContainerOverrides = {}): AppConta
   const signer = overrides.signer ?? new NativeAuthSigner();
   const vault = overrides.vault ?? new NativeCredentialVault();
   const proxy = overrides.proxy ?? new NativeMediaProxy();
+  const embeddedEngine = overrides.embeddedEngine ?? new NativeEmbeddedVideoEngine();
   const externalPlayer = overrides.externalPlayer ?? new NativeExternalPlayer();
   const store = overrides.store ?? new NshKeyValueStore();
 
@@ -58,7 +63,7 @@ export function createAppContainer(overrides: ContainerOverrides = {}): AppConta
   const mediaRepo = new MediaRepositoryImpl(http);
   const tagRepo = new TagRepositoryImpl(http);
   const settingsRepo = new SettingsRepositoryImpl(store);
-  const engineRegistry = new PlayerEngineRegistry(externalPlayer);
+  const engineRegistry = new PlayerEngineRegistry(embeddedEngine, externalPlayer);
 
   return {
     auth: new AuthUseCases(authRepo, userRepo, vault, proxy),
@@ -68,6 +73,7 @@ export function createAppContainer(overrides: ContainerOverrides = {}): AppConta
     playback: new PlaybackUseCases(mediaRepo, authRepo, signer, proxy, externalPlayer),
     settings: new SettingsUseCases(settingsRepo, engineRegistry),
     proxy,
+    embeddedEngine,
     externalPlayer,
   };
 }

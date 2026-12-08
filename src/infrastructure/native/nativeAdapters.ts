@@ -1,8 +1,15 @@
-import { ExternalPlayer, FnAuth, MediaProxy, PasswordVault } from "app-native";
+import {
+  ErikaEngine,
+  ExternalPlayer,
+  FnAuth,
+  MediaProxy,
+  PasswordVault,
+} from "app-native";
 import { DomainError } from "../../domain/errors/domainError";
 import type {
   AuthSignerPort,
   CredentialVaultPort,
+  EmbeddedVideoEnginePort,
   ExternalLaunchRequest,
   ExternalLaunchResult,
   ExternalPlayerPort,
@@ -105,6 +112,16 @@ export class NativeExternalPlayer implements ExternalPlayerPort {
         launched: false,
         message: "无法解析外部播放器启动结果",
       };
+    }
+  }
+}
+
+export class NativeEmbeddedVideoEngine implements EmbeddedVideoEnginePort {
+  isErikaAvailable(): boolean {
+    try {
+      return ErikaEngine.available();
+    } catch {
+      return false;
     }
   }
 }

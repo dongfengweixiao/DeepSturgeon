@@ -51,6 +51,22 @@ function generateSessionId(): string {
   return `ds-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function buildAuthHeaders(token: string, cookie: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    "User-Agent":
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "x-trim-client": "web",
+    "x-trim-client-version": "616",
+  };
+  if (token) {
+    headers["Authorization"] = token;
+  }
+  if (cookie) {
+    headers["Cookie"] = cookie;
+  }
+  return headers;
+}
+
 export class PlaybackUseCases {
   constructor(
     private readonly mediaRepo: MediaRepository,
@@ -113,6 +129,8 @@ export class PlaybackUseCases {
       requiresHlsTranscode(streamInfo.videoStream) ||
       !isOriginalQuality(selectedQuality, streamInfo.qualities);
 
+    const httpHeaders = buildAuthHeaders(session.token, session.cookie);
+
     let source: ResolvedPlaybackSource;
     if (!forceTranscode) {
       const directPath = `/v/api/v1/media/range/${streamInfo.videoStream.mediaGuid}`;
@@ -120,6 +138,7 @@ export class PlaybackUseCases {
       source = {
         directUrl,
         proxiedUrl: this.proxy.mediaUrl(directPath),
+        httpHeaders,
         rawPlayLink: null,
         playRecordLink: generateSessionId(),
         isDirectLink: true,
@@ -129,6 +148,7 @@ export class PlaybackUseCases {
     } else {
       const hlsRes = await this.requestHlsSource({
         baseUrl: session.baseUrl,
+        httpHeaders,
         videoStream: streamInfo.videoStream,
         mediaGuid: streamInfo.fileStream.guid,
         audioGuid: selectedAudio?.guid ?? playInfo.audioGuid,
@@ -188,6 +208,7 @@ export class PlaybackUseCases {
 
   async requestHlsSource(params: {
     baseUrl: string;
+    httpHeaders: Readonly<Record<string, string>>;
     videoStream: VideoTrack;
     mediaGuid: string;
     audioGuid: string;
@@ -227,6 +248,7 @@ export class PlaybackUseCases {
     return ok({
       directUrl,
       proxiedUrl: this.proxy.mediaUrl(rawPlayLink),
+      httpHeaders: params.httpHeaders,
       rawPlayLink,
       playRecordLink: rawPlayLink,
       isDirectLink: false,

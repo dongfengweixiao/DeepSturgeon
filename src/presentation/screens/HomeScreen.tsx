@@ -1,4 +1,4 @@
-import { effect, Image, Scroll, signal, Text, View } from "nsh";
+import { effect, Image, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button } from "nsh/base";
 import type { JSX } from "nsh";
 import type { HomeDashboardData } from "../../application/usecases/homeUseCases";
@@ -26,7 +26,9 @@ export function HomeScreen(): JSX.Element {
   }
 
   effect(() => {
-    void load();
+    untracked(() => {
+      void load();
+    });
   });
 
   return (

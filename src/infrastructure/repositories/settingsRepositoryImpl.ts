@@ -21,9 +21,9 @@ export class SettingsRepositoryImpl implements SettingsRepository {
             ? parsed.themeMode
             : DEFAULT_APP_SETTINGS.themeMode,
         preferredEngine:
+          parsed.preferredEngine === "erika-native" ||
           parsed.preferredEngine === "native-video" ||
-          parsed.preferredEngine === "external-mpv" ||
-          parsed.preferredEngine === "libmpv-nshm"
+          parsed.preferredEngine === "external-mpv"
             ? parsed.preferredEngine
             : DEFAULT_APP_SETTINGS.preferredEngine,
         preferDirectLink:

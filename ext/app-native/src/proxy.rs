@@ -242,6 +242,63 @@ fn handle_connection(
         }
     };
 
+    // fnOS `/v/api/v1/media/range/...` responds with HTTP 501 to HEAD requests.
+    // Emulate HEAD via a 1-byte Range GET so media players probing Content-Length
+    // and Accept-Ranges receive a valid 200 OK without downloading the stream.
+    if method == "HEAD" && route == "media" {
+        let mut probe_req = agent
+            .get(&upstream_url)
+            .set("User-Agent", USER_AGENT)
+            .set("x-trim-client", "web")
+            .set("x-trim-client-version", "616")
+            .set("Range", "bytes=0-0");
+        if !creds.token.is_empty() {
+            probe_req = probe_req.set("Authorization", &creds.token);
+        }
+        if !creds.cookie.is_empty() {
+            probe_req = probe_req.set("Cookie", &creds.cookie);
+        }
+
+        let probe_resp = match probe_req.call() {
+            Ok(resp) => resp,
+            Err(ureq::Error::Status(code, resp)) => {
+                let status_text = resp.status_text().to_owned();
+                let _ = write_simple_error(&mut stream, code, &status_text);
+                return;
+            }
+            Err(_) => {
+                let _ = write_simple_error(&mut stream, 502, "Bad Gateway");
+                return;
+            }
+        };
+
+        let probe_status = probe_resp.status();
+        let content_type = probe_resp
+            .header("content-type")
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let total_len = extract_total_length(
+            probe_resp.header("file-size"),
+            probe_resp.header("content-range"),
+            probe_resp.header("content-length"),
+            probe_status,
+        );
+        let accept_ranges = probe_resp.header("accept-ranges").unwrap_or("bytes");
+        let mut header_buf = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nAccept-Ranges: {accept_ranges}\r\n"
+        );
+        if let Some(len) = total_len {
+            header_buf.push_str(&format!("Content-Length: {len}\r\n"));
+        }
+        if let Some(etag) = probe_resp.header("etag") {
+            header_buf.push_str(&format!("ETag: {etag}\r\n"));
+        }
+        header_buf.push_str("Connection: close\r\n\r\n");
+        let _ = stream.write_all(header_buf.as_bytes());
+        let _ = stream.flush();
+        return;
+    }
+
     let mut req = agent
         .request(method, &upstream_url)
         .set("User-Agent", USER_AGENT)
@@ -478,6 +535,29 @@ fn resolve_uri(base: Option<&Url>, raw: &str) -> String {
     raw.to_owned()
 }
 
+pub fn extract_total_length(
+    file_size: Option<&str>,
+    content_range: Option<&str>,
+    content_length: Option<&str>,
+    status: u16,
+) -> Option<u64> {
+    if let Some(size) = file_size.and_then(|v| v.trim().parse::<u64>().ok()) {
+        return Some(size);
+    }
+    if let Some(range) = content_range
+        && let Some((_, total_str)) = range.rsplit_once('/')
+        && let Ok(total) = total_str.trim().parse::<u64>()
+    {
+        return Some(total);
+    }
+    if status == 200
+        && let Some(len) = content_length.and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        return Some(len);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +586,25 @@ mod tests {
         assert!(out.contains("http://127.0.0.1:9876/p/sec/media?target="));
         assert!(out.contains("seg001"));
         assert!(out.contains("zh%2Em3u8") || out.contains("zh.m3u8"));
+    }
+
+    #[test]
+    fn head_emulation_extracts_total_length_from_fnos_headers() {
+        assert_eq!(
+            extract_total_length(Some("4932819200"), Some("bytes 0-0/4932819200"), Some("1"), 206),
+            Some(4_932_819_200)
+        );
+        assert_eq!(
+            extract_total_length(None, Some("bytes 0-0/1234567"), Some("1"), 206),
+            Some(1_234_567)
+        );
+        assert_eq!(
+            extract_total_length(None, Some("bytes 0-0/*"), Some("1"), 206),
+            None
+        );
+        assert_eq!(
+            extract_total_length(None, None, Some("98765"), 200),
+            Some(98_765)
+        );
     }
 }

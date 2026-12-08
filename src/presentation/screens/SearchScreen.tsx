@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input } from "nsh/base";
 import type { JSX } from "nsh";
 import type { MediaItem } from "../../domain/entities/media";
@@ -36,7 +36,10 @@ export function SearchScreen(props: { initialQuery?: string }): JSX.Element {
 
   effect(() => {
     if (props.initialQuery && props.initialQuery.trim()) {
-      void runSearch(props.initialQuery);
+      const initial = props.initialQuery;
+      untracked(() => {
+        void runSearch(initial);
+      });
     }
   });
 
