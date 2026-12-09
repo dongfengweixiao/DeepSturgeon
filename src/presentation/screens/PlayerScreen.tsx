@@ -72,17 +72,13 @@ export function PlayerScreen(props: {
   const showTrackPanel = signal<boolean>(false);
   const hasFallenBackToHls = signal<boolean>(false);
 
-  // Erika persistent props (updated atomically via batch)
-  const erikaSrc = signal<string>("");
-  const erikaHeadersJson = signal<string>("");
-  const erikaStartMs = signal<number>(0);
-  const erikaOpenSeq = signal<number>(0);
-  const erikaSeekSeq = signal<number>(0);
-  const erikaSeekMs = signal<number>(0);
-  const erikaAudioTrackSeq = signal<number>(0);
-  const erikaAudioTrackId = signal<number>(-1);
-  const erikaSubtitleTrackSeq = signal<number>(0);
-  const erikaSubtitleTrackId = signal<number>(-1);
+  // Atomic JSON props for ErikaPlayerView so URI, auth headers, and resume offset
+  // always cross the JS->Rust bridge together in a single update.
+  const erikaSourceJson = signal<string>("");
+  const erikaCommandJson = signal<string>("");
+  let erikaOpenSeq = 0;
+  let erikaCommandSeq = 0;
+  let pendingDirectFallbackReason: string | null = null;
 
   const embeddedTracks = signal<readonly ErikaTrackPayload[]>([]);
   const selectedAudioId = signal<number | null>(null);
@@ -97,9 +93,14 @@ export function PlayerScreen(props: {
   const audioTracks = () => embeddedTracks().filter((t) => t.kind === "audio");
   const subtitleTracks = () => embeddedTracks().filter((t) => t.kind === "subtitle");
 
+  function dispatchErikaCommand(payload: Record<string, unknown>): void {
+    erikaCommandSeq += 1;
+    erikaCommandJson.set(JSON.stringify({ seq: erikaCommandSeq, ...payload }));
+  }
+
   async function loadMedia(
     targetGuid: string,
-    opts?: { quality?: QualityOption | null; forceHls?: boolean },
+    opts?: { quality?: QualityOption | null; forceHls?: boolean; directErrorReason?: string },
   ): Promise<void> {
     const seq = ++loadSeq;
     const prev = session();
@@ -107,6 +108,8 @@ export function PlayerScreen(props: {
       void store.container.playback.reportProgress(prev, currentTime());
       void store.container.playback.quitSession(prev);
     }
+
+    pendingDirectFallbackReason = opts?.directErrorReason ?? null;
 
     batch(() => {
       loading.set(true);
@@ -133,13 +136,18 @@ export function PlayerScreen(props: {
     }
 
     if (!res.ok) {
+      const hlsMsg = res.error.message;
+      const combined = pendingDirectFallbackReason
+        ? `直链播放失败：${pendingDirectFallbackReason}；自动回退 HLS 也被服务端拒绝（${hlsMsg}）`
+        : hlsMsg;
       batch(() => {
         loading.set(false);
-        error.set(res.error.message);
+        error.set(combined);
       });
       return;
     }
 
+    pendingDirectFallbackReason = null;
     const resolved = res.value;
     pendingInitialSeek = resolved.source.startSeconds;
     lastReportedSecond = resolved.source.startSeconds;
@@ -151,7 +159,15 @@ export function PlayerScreen(props: {
       ? resolved.source.directUrl
       : resolved.source.proxiedUrl;
     const nextErikaHeaders = resolved.source.isDirectLink
-      ? JSON.stringify(resolved.source.httpHeaders)
+      ? resolved.source.httpHeaders
+      : {};
+    const nextSourceJson = useErika
+      ? JSON.stringify({
+          seq: ++erikaOpenSeq,
+          uri: nextErikaUrl,
+          headers: nextErikaHeaders,
+          startMs: Math.max(0, Math.floor(resolved.source.startSeconds * 1000)),
+        })
       : "";
 
     batch(() => {
@@ -161,10 +177,7 @@ export function PlayerScreen(props: {
       currentTime.set(resolved.source.startSeconds);
       paused.set(false);
       if (useErika) {
-        erikaSrc.set(nextErikaUrl);
-        erikaHeadersJson.set(nextErikaHeaders);
-        erikaStartMs.set(Math.max(0, Math.floor(resolved.source.startSeconds * 1000)));
-        erikaOpenSeq.update((n) => n + 1);
+        erikaSourceJson.set(nextSourceJson);
       }
     });
   }
@@ -209,29 +222,20 @@ export function PlayerScreen(props: {
     const target = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
     currentTime.set(target);
     if (useErika) {
-      batch(() => {
-        erikaSeekMs.set(Math.floor(target * 1000));
-        erikaSeekSeq.update((n) => n + 1);
-      });
+      dispatchErikaCommand({ type: "seek", ms: Math.floor(target * 1000) });
     } else {
       videoRef?.seek(target);
     }
   }
 
   function selectEmbeddedAudio(trackId: number | null): void {
-    batch(() => {
-      selectedAudioId.set(trackId);
-      erikaAudioTrackId.set(trackId === null ? -1 : trackId);
-      erikaAudioTrackSeq.update((n) => n + 1);
-    });
+    selectedAudioId.set(trackId);
+    dispatchErikaCommand({ type: "selectAudio", id: trackId });
   }
 
   function selectEmbeddedSubtitle(trackId: number | null): void {
-    batch(() => {
-      selectedSubtitleId.set(trackId);
-      erikaSubtitleTrackId.set(trackId === null ? -1 : trackId);
-      erikaSubtitleTrackSeq.update((n) => n + 1);
-    });
+    selectedSubtitleId.set(trackId);
+    dispatchErikaCommand({ type: "selectSubtitle", id: trackId });
   }
 
   function togglePause(): void {
@@ -290,14 +294,18 @@ export function PlayerScreen(props: {
   }
 
   function handleVideoError(errMsg: string): void {
+    console.error("[DeepSturgeon][PlayerScreen] video error:", errMsg);
     const active = session();
-    // Automatic direct-link -> HLS fallback, mirroring FlyNarwhal behavior
+    // Automatic direct-link -> HLS fallback, mirroring FlyNarwhal behavior.
+    // Preserve `directErrorReason` so if fnOS refuses HLS (e.g. error 8192),
+    // the real root cause is shown rather than being masked by 8192.
     if (active && active.source.isDirectLink && !hasFallenBackToHls()) {
       hasFallenBackToHls.set(true);
-      store.notify("直链解码不兼容，正在自动切换至 HLS 转码流…", "info");
+      store.notify("直链解码异常，正在尝试切换至 HLS 转码流…", "info");
       void loadMedia(active.itemGuid, {
         quality: active.source.quality,
         forceHls: true,
+        directErrorReason: errMsg,
       });
       return;
     }
@@ -422,20 +430,12 @@ export function PlayerScreen(props: {
             // Keep <ErikaPlayerView> permanently mounted so GPU/decoder engine never
             // recreates on loading/session/episode changes.
             <ErikaPlayerView
-              src={erikaSrc()}
-              headersJson={erikaHeadersJson()}
-              startMs={erikaStartMs()}
-              openSeq={erikaOpenSeq()}
+              sourceJson={erikaSourceJson()}
+              commandJson={erikaCommandJson()}
               playing={!paused()}
               muted={muted()}
               volume={volume()}
               rate={rate()}
-              seekSeq={erikaSeekSeq()}
-              seekMs={erikaSeekMs()}
-              audioTrackSeq={erikaAudioTrackSeq()}
-              audioTrackId={erikaAudioTrackId()}
-              subtitleTrackSeq={erikaSubtitleTrackSeq()}
-              subtitleTrackId={erikaSubtitleTrackId()}
               style={{ flex: 1, backgroundColor: "#000000" }}
               onStateChange={(e) => {
                 playerState.set(e.value);

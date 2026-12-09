@@ -4,13 +4,14 @@
 //!
 //! Exports:
 //! - `ErikaEngine` (`#[module]`): platform availability query (`ErikaEngine.available()`)
-//! - `ErikaPlayerView` (`#[component]`): persistent video surface accepting
-//!   JS-friendly props (`src`, `headersJson`, `startMs`, `openSeq`, `playing`,
-//!   `muted`, `volume`, `rate`, `seekSeq`/`seekMs`, `audioTrackSeq`/`audioTrackId`,
-//!   `subtitleTrackSeq`/`subtitleTrackId`) and emitting playback events.
+//! - `ErikaPlayerView` (`#[component]`): persistent video surface accepting atomic
+//!   JSON props (`sourceJson` for URI + HTTP headers + resume position + seq, and
+//!   `commandJson` for edge-triggered seek/track commands) so JS->Rust prop delivery
+//!   can never split a URI from its authentication headers.
 
 use nsh_core::prelude::*;
-use serde_json::Value;
+use serde::Deserialize;
+use std::collections::HashMap;
 
 /// Platform availability query for the embedded `nsh-erika` video backend.
 #[module]
@@ -74,18 +75,18 @@ pub enum ErikaPlayerEvent {
 /// Props for `<ErikaPlayerView>` from TSX.
 #[derive(Debug, Clone, PartialEq, Props)]
 pub struct ErikaPlayerViewProps {
-    /// Media URI (empty string keeps the engine idle without error).
+    /// Atomic JSON media open payload:
+    /// `{"seq": 1, "uri": "http://...", "headers": {"Authorization": "..."}, "startMs": 0}`
+    /// Empty string keeps the engine idle without error.
     #[prop(default)]
-    pub src: Prop<SharedString>,
-    /// JSON object of HTTP headers (`{"Authorization":"...","Cookie":"..."}`).
+    pub source_json: Prop<SharedString>,
+    /// Atomic JSON edge-triggered command payload:
+    /// `{"seq": 1, "type": "seek", "ms": 12000}` /
+    /// `{"seq": 2, "type": "selectAudio", "id": 1}` /
+    /// `{"seq": 3, "type": "selectSubtitle", "id": null}` /
+    /// `{"seq": 4, "type": "stop"}`
     #[prop(default)]
-    pub headers_json: Prop<SharedString>,
-    /// Initial resume position in milliseconds (0 = start from beginning).
-    #[prop(default)]
-    pub start_ms: Prop<u64>,
-    /// Monotonically incremented by TSX whenever a media open/reload is requested.
-    #[prop(default)]
-    pub open_seq: Prop<u32>,
+    pub command_json: Prop<SharedString>,
     /// Desired play/pause state.
     #[prop(default)]
     pub playing: Prop<Option<bool>>,
@@ -98,47 +99,64 @@ pub struct ErikaPlayerViewProps {
     /// Desired playback rate (`0.5..=2.0`).
     #[prop(default)]
     pub rate: Prop<Option<f64>>,
-    /// Edge-triggered seek counter; increment alongside `seekMs` to seek.
-    #[prop(default)]
-    pub seek_seq: Prop<u32>,
-    /// Seek target in milliseconds.
-    #[prop(default)]
-    pub seek_ms: Prop<u64>,
-    /// Edge-triggered audio track selection counter.
-    #[prop(default)]
-    pub audio_track_seq: Prop<u32>,
-    /// Audio track id (`>= 0` selects track, `< 0` disables audio).
-    #[prop(default)]
-    pub audio_track_id: Prop<i64>,
-    /// Edge-triggered subtitle track selection counter.
-    #[prop(default)]
-    pub subtitle_track_seq: Prop<u32>,
-    /// Subtitle track id (`>= 0` selects track, `< 0` disables subtitles).
-    #[prop(default)]
-    pub subtitle_track_id: Prop<i64>,
 }
 
-/// Parses a JSON object (`{"Key": "Value"}`) into header pairs for `MediaRequest`.
-pub fn parse_headers_json(raw: &str) -> Vec<(String, String)> {
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedSourceRequest {
+    #[serde(default)]
+    pub seq: u32,
+    pub uri: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default)]
+    pub start_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedCommandRequest {
+    #[serde(default)]
+    pub seq: u32,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub ms: u64,
+    #[serde(default)]
+    pub id: Option<i64>,
+}
+
+/// Parses an atomic `sourceJson` payload into URI, sanitized headers, start offset, and sequence number.
+pub fn parse_source_json(raw: &str) -> Option<(u32, String, Vec<(String, String)>, u64)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return None;
     }
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) else {
-        return Vec::new();
-    };
-    let mut headers = Vec::with_capacity(map.len());
-    for (k, v) in map {
-        if k.trim().is_empty() {
-            continue;
-        }
-        if let Some(s) = v.as_str()
-            && !s.is_empty()
-        {
-            headers.push((k, s.to_owned()));
-        }
+    let parsed: ParsedSourceRequest = serde_json::from_str(trimmed).ok()?;
+    let uri = parsed.uri.trim().to_owned();
+    if uri.is_empty() {
+        return None;
     }
-    headers
+    let mut headers: Vec<(String, String)> = parsed
+        .headers
+        .into_iter()
+        .filter(|(k, v)| !k.trim().is_empty() && !v.is_empty())
+        .collect();
+    headers.sort_by(|a, b| a.0.cmp(&b.0));
+    Some((parsed.seq, uri, headers, parsed.start_ms))
+}
+
+/// Parses an atomic `commandJson` payload.
+pub fn parse_command_json(raw: &str) -> Option<ParsedCommandRequest> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: ParsedCommandRequest = serde_json::from_str(trimmed).ok()?;
+    if parsed.seq == 0 || parsed.kind.trim().is_empty() {
+        return None;
+    }
+    Some(parsed)
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -189,6 +207,7 @@ pub fn ErikaPlayerView(
 ) -> impl IntoElement {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
+        use std::cell::Cell;
         use std::time::Duration;
         use nsh_erika::simple::{
             CommandRequest, SelectedTracks, VideoCommand, VideoProgress, VideoState, VideoTrack,
@@ -198,7 +217,7 @@ pub fn ErikaPlayerView(
             Ok(p) => p,
             Err(err) => {
                 let msg: SharedString = format!("Erika 播放器初始化失败：{err}").into();
-                log::error!("{msg}");
+                eprintln!("[DeepSturgeon][erika] {msg}");
                 let err_msg = msg.clone();
                 spawn(async move {
                     cx.emit(ErikaPlayerEvent::Error(err_msg));
@@ -223,23 +242,22 @@ pub fn ErikaPlayerView(
             player.set_rate(r);
         }
 
-        // Open/switch media when `open_seq` or `src` changes.
+        // Open/switch media atomically whenever `source_json` updates with a new `seq`.
         let p_open = player.clone();
-        let src_prop = props.src.clone();
-        let headers_prop = props.headers_json.clone();
-        let start_prop = props.start_ms.clone();
-        let open_seq_prop = props.open_seq.clone();
+        let source_prop = props.source_json.clone();
         let playing_for_open = props.playing.clone();
+        let last_opened_seq = Cell::new(0u32);
         effect(move || {
-            let _seq = open_seq_prop.get();
-            let uri = src_prop.get();
-            let trimmed = uri.as_str().trim();
-            if trimmed.is_empty() {
+            let raw = source_prop.get();
+            let Some((seq, uri, headers, start_ms)) = parse_source_json(raw.as_str()) else {
+                return;
+            };
+            if seq != 0 && seq == last_opened_seq.get() {
                 return;
             }
-            let headers = parse_headers_json(headers_prop.get_untracked().as_str());
-            let start_ms = start_prop.get_untracked();
-            let mut req = nsh_erika::MediaRequest::new(trimmed.to_owned());
+            last_opened_seq.set(seq);
+
+            let mut req = nsh_erika::MediaRequest::new(uri);
             if !headers.is_empty() {
                 req = req.with_http_headers(headers);
             }
@@ -252,45 +270,30 @@ pub fn ErikaPlayerView(
             }
         });
 
-        // Edge-triggered commands (seek / audio track / subtitle track).
+        // Atomic edge-triggered commands (seek / audio track / subtitle track / stop).
         let command = signal(Option::<CommandRequest>::None);
         {
-            let seek_seq_prop = props.seek_seq.clone();
-            let seek_ms_prop = props.seek_ms.clone();
+            let cmd_prop = props.command_json.clone();
+            let last_cmd_seq = Cell::new(0u32);
             effect(move || {
-                let seq = seek_seq_prop.get();
-                if seq > 0 {
-                    let ms = seek_ms_prop.get_untracked();
-                    command.set(Some(CommandRequest::new(VideoCommand::Seek(
-                        Duration::from_millis(ms),
-                    ))));
+                let raw = cmd_prop.get();
+                let Some(parsed) = parse_command_json(raw.as_str()) else {
+                    return;
+                };
+                if parsed.seq == last_cmd_seq.get() {
+                    return;
                 }
-            });
-        }
-        {
-            let audio_seq_prop = props.audio_track_seq.clone();
-            let audio_id_prop = props.audio_track_id.clone();
-            effect(move || {
-                let seq = audio_seq_prop.get();
-                if seq > 0 {
-                    let id = audio_id_prop.get_untracked();
-                    command.set(Some(CommandRequest::new(VideoCommand::SelectAudio(
-                        (id >= 0).then_some(id),
-                    ))));
-                }
-            });
-        }
-        {
-            let sub_seq_prop = props.subtitle_track_seq.clone();
-            let sub_id_prop = props.subtitle_track_id.clone();
-            effect(move || {
-                let seq = sub_seq_prop.get();
-                if seq > 0 {
-                    let id = sub_id_prop.get_untracked();
-                    command.set(Some(CommandRequest::new(VideoCommand::SelectSubtitle(
-                        (id >= 0).then_some(id),
-                    ))));
-                }
+                last_cmd_seq.set(parsed.seq);
+                let video_cmd = match parsed.kind.as_str() {
+                    "seek" => VideoCommand::Seek(Duration::from_millis(parsed.ms)),
+                    "selectAudio" => VideoCommand::SelectAudio(parsed.id.filter(|id| *id >= 0)),
+                    "selectSubtitle" => {
+                        VideoCommand::SelectSubtitle(parsed.id.filter(|id| *id >= 0))
+                    }
+                    "stop" => VideoCommand::Stop,
+                    _ => return,
+                };
+                command.set(Some(CommandRequest::new(video_cmd)));
             });
         }
 
@@ -332,6 +335,7 @@ pub fn ErikaPlayerView(
                 }));
             })
             .on_error(move |message: &SharedString| {
+                eprintln!("[DeepSturgeon][erika] error: {}", message.as_str());
                 cx.emit(ErikaPlayerEvent::Error(message.clone()));
             })
             .flex_1()
@@ -358,20 +362,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_headers_json_extracts_valid_string_pairs() {
-        let parsed = parse_headers_json(
-            r#"{"Authorization":"tok-123","Cookie":"a=1","Empty":"","Num":42}"#,
+    fn parse_source_json_extracts_atomic_uri_headers_and_start() {
+        let parsed = parse_source_json(
+            r#"{"seq":2,"uri":"http://192.168.10.156:5666/v/api/v1/media/range/abc","headers":{"Authorization":"tok-123","Cookie":"Trim-MC-token=tok-123","Empty":""},"startMs":45000}"#,
+        )
+        .expect("should parse valid source json");
+        assert_eq!(parsed.0, 2);
+        assert_eq!(
+            parsed.1,
+            "http://192.168.10.156:5666/v/api/v1/media/range/abc"
         );
-        assert!(parsed.contains(&("Authorization".to_owned(), "tok-123".to_owned())));
-        assert!(parsed.contains(&("Cookie".to_owned(), "a=1".to_owned())));
-        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed.2,
+            vec![
+                ("Authorization".to_owned(), "tok-123".to_owned()),
+                ("Cookie".to_owned(), "Trim-MC-token=tok-123".to_owned()),
+            ]
+        );
+        assert_eq!(parsed.3, 45_000);
     }
 
     #[test]
-    fn parse_headers_json_handles_empty_and_invalid_input() {
-        assert!(parse_headers_json("").is_empty());
-        assert!(parse_headers_json("not json").is_empty());
-        assert!(parse_headers_json("[]").is_empty());
+    fn parse_source_json_rejects_empty_or_invalid() {
+        assert!(parse_source_json("").is_none());
+        assert!(parse_source_json("not json").is_none());
+        assert!(parse_source_json(r#"{"seq":1,"uri":"   "}"#).is_none());
+    }
+
+    #[test]
+    fn parse_command_json_handles_seek_and_track_commands() {
+        let seek = parse_command_json(r#"{"seq":1,"type":"seek","ms":12345}"#)
+            .expect("seek should parse");
+        assert_eq!(seek.seq, 1);
+        assert_eq!(seek.kind, "seek");
+        assert_eq!(seek.ms, 12345);
+
+        let sub_off = parse_command_json(r#"{"seq":2,"type":"selectSubtitle","id":null}"#)
+            .expect("sub off should parse");
+        assert_eq!(sub_off.id, None);
+        assert!(parse_command_json(r#"{"seq":0,"type":"seek","ms":10}"#).is_none());
     }
 
     #[test]
@@ -390,10 +419,18 @@ mod tests {
 
         let url = std::env::var("DEEPSTURGEON_PROBE_URL").expect("DEEPSTURGEON_PROBE_URL");
         let headers_json = std::env::var("DEEPSTURGEON_PROBE_HEADERS_JSON").unwrap_or_default();
-        let headers = parse_headers_json(&headers_json);
+        let source_payload = serde_json::json!({
+            "seq": 1,
+            "uri": url,
+            "headers": serde_json::from_str::<serde_json::Value>(&headers_json).unwrap_or_default(),
+            "startMs": 0
+        })
+        .to_string();
+        let (_, uri, headers, _) =
+            parse_source_json(&source_payload).expect("probe source payload");
 
         let player = nsh_erika::ErikaPlayer::new().expect("ErikaPlayer::new");
-        let mut req = nsh_erika::MediaRequest::new(url);
+        let mut req = nsh_erika::MediaRequest::new(uri);
         if !headers.is_empty() {
             req = req.with_http_headers(headers);
         }

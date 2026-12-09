@@ -130,21 +130,22 @@ export class PlaybackUseCases {
       !isOriginalQuality(selectedQuality, streamInfo.qualities);
 
     const httpHeaders = buildAuthHeaders(session.token, session.cookie);
+    const directPath = `/v/api/v1/media/range/${streamInfo.videoStream.mediaGuid}`;
+    const directUrl = `${session.baseUrl.replace(/\/+$/, "")}${directPath}`;
+    const directSource: ResolvedPlaybackSource = {
+      directUrl,
+      proxiedUrl: this.proxy.mediaUrl(directPath),
+      httpHeaders,
+      rawPlayLink: null,
+      playRecordLink: generateSessionId(),
+      isDirectLink: true,
+      startSeconds: playInfo.resumeSeconds,
+      quality: selectedQuality,
+    };
 
     let source: ResolvedPlaybackSource;
     if (!forceTranscode) {
-      const directPath = `/v/api/v1/media/range/${streamInfo.videoStream.mediaGuid}`;
-      const directUrl = `${session.baseUrl.replace(/\/+$/, "")}${directPath}`;
-      source = {
-        directUrl,
-        proxiedUrl: this.proxy.mediaUrl(directPath),
-        httpHeaders,
-        rawPlayLink: null,
-        playRecordLink: generateSessionId(),
-        isDirectLink: true,
-        startSeconds: playInfo.resumeSeconds,
-        quality: selectedQuality,
-      };
+      source = directSource;
     } else {
       const hlsRes = await this.requestHlsSource({
         baseUrl: session.baseUrl,
@@ -158,9 +159,17 @@ export class PlaybackUseCases {
         settings: params.settings,
       });
       if (!hlsRes.ok) {
-        return hlsRes;
+        // Mirror FlyNarwhal: fnOS returns code 8192 when the server requires direct-link
+        // playback instead of transcoding. Fall back to direct link unless caller
+        // explicitly forced HLS after a direct-link failure.
+        if (!params.forceHls && hlsRes.error.statusCode === 8192) {
+          source = directSource;
+        } else {
+          return hlsRes;
+        }
+      } else {
+        source = hlsRes.value;
       }
-      source = hlsRes.value;
     }
 
     const isEpisode = playInfo.item.type === "Episode";
