@@ -1,7 +1,6 @@
-import { ErikaEngine, FnAuth, MediaProxy, PasswordVault } from "app-native";
+import { AppLogger, ErikaEngine, FnAuth, MediaProxy, PasswordVault } from "app-native";
 import { expect, open, test } from "nsh/test";
 import { normalizeBaseUrl } from "./src/application/usecases/authUseCases";
-import { PlayerEngineRegistry } from "./src/infrastructure/player/playerEngineRegistry";
 import { formatBitrate, formatBytes, formatDuration } from "./src/presentation/utils/formatters";
 
 test("renders DeepSturgeon login screen and switches login mode", async () => {
@@ -21,7 +20,7 @@ test("validates empty credentials on login submit", async () => {
   expect(app.texts()).toContain("请输入用户名");
 });
 
-test("Rust nshm bridge: FnAuth, PasswordVault, and MediaProxy", async () => {
+test("Rust nshm bridge: FnAuth, PasswordVault, MediaProxy, ErikaEngine, and AppLogger", async () => {
   expect(FnAuth.md5Hex("hello")).toBe("5d41402abc4b2a76b9719d911017c592");
 
   const authx = FnAuth.buildAuthx("/v/api/v1/login", null, '{"username":"demo"}');
@@ -41,19 +40,8 @@ test("Rust nshm bridge: FnAuth, PasswordVault, and MediaProxy", async () => {
   expect(proxiedImg).toContain("&w=360");
   MediaProxy.clear();
 
-  expect(typeof ErikaEngine.available()).toBe("boolean");
   expect(ErikaEngine.available()).toBe(true);
-
-  const registry = new PlayerEngineRegistry(
-    { isErikaAvailable: () => true },
-    {
-      detectMpv: () => ({ available: true, version: "mpv 0.41.0" }),
-      launchMpv: () => ({ launched: true, message: "ok" }),
-    },
-  );
-  const engines = registry.listEngines();
-  expect(engines[0]?.id).toBe("erika-native");
-  expect(engines[0]?.available).toBe(true);
+  expect(AppLogger.init().length).toBeGreaterThan(0);
 });
 
 test("application URL normalization and formatters", async () => {

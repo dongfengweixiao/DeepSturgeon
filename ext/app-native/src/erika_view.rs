@@ -450,7 +450,7 @@ pub fn ErikaPlayerView(
         let _ = props;
         spawn(async move {
             cx.emit(ErikaPlayerEvent::Error(
-                "当前平台暂不支持 nsh-erika，请使用系统原生播放器或外部 mpv".into(),
+                "当前平台暂不支持 nsh-erika 视频渲染引擎".into(),
             ));
         });
         view()

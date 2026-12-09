@@ -133,10 +133,10 @@ export function LoginScreen(): JSX.Element {
             </View>
             <View class="bg-secondary/60 border border-border rounded-xl p-4" style={{ gap: 4 }}>
               <Text class="text-foreground font-semibold" style={{ fontSize: 14 }}>
-                双引擎播控 · 本地鉴权代理
+                Erika 零拷贝硬解 · 原画直链
               </Text>
               <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                支持 NSH 原生播放器直链/HLS 自动回退，以及一键唤起本地 mpv 硬件解码。
+                内置 nsh-erika（Vulkan dma-buf + VA-API 硬解 + libass 字幕），支持直链多音轨与实时切换。
               </Text>
             </View>
           </View>

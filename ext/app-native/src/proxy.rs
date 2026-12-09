@@ -1,7 +1,6 @@
 //! Local loopback HTTP proxy (`127.0.0.1:<ephemeral_port>`) that injects
-//! FnOfficial `Authorization` and `Cookie` headers for native `<Image>`,
-//! `<Video>` (GTK4/GStreamer), and external media players, supporting HTTP 206
-//! Range streaming and HLS `.m3u8` URI rewriting.
+//! FnOfficial `Authorization` and `Cookie` headers for native `<Image>` and
+//! HLS `.m3u8` streams, supporting HTTP 206 Range streaming and playlist rewriting.
 
 use nsh_core::prelude::*;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -31,7 +30,7 @@ struct ProxyServerState {
 
 static PROXY_STATE: OnceLock<ProxyServerState> = OnceLock::new();
 
-/// Local loopback proxy that transparently authenticates `<Image>` and `<Video>` URLs.
+/// Local loopback proxy that transparently authenticates `<Image>` and HLS media URLs.
 #[module]
 pub struct MediaProxy;
 

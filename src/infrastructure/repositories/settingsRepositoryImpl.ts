@@ -20,12 +20,6 @@ export class SettingsRepositoryImpl implements SettingsRepository {
           parsed.themeMode === "system"
             ? parsed.themeMode
             : DEFAULT_APP_SETTINGS.themeMode,
-        preferredEngine:
-          parsed.preferredEngine === "erika-native" ||
-          parsed.preferredEngine === "native-video" ||
-          parsed.preferredEngine === "external-mpv"
-            ? parsed.preferredEngine
-            : DEFAULT_APP_SETTINGS.preferredEngine,
         preferDirectLink:
           typeof parsed.preferDirectLink === "boolean"
             ? parsed.preferDirectLink
@@ -42,10 +36,6 @@ export class SettingsRepositoryImpl implements SettingsRepository {
           parsed.defaultPlaybackRate <= 2.0
             ? parsed.defaultPlaybackRate
             : DEFAULT_APP_SETTINGS.defaultPlaybackRate,
-        mpvPath:
-          typeof parsed.mpvPath === "string" && parsed.mpvPath.trim()
-            ? parsed.mpvPath.trim()
-            : DEFAULT_APP_SETTINGS.mpvPath,
       };
     } catch {
       return DEFAULT_APP_SETTINGS;

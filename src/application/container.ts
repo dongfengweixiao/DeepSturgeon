@@ -9,7 +9,6 @@ import type {
   AuthSignerPort,
   CredentialVaultPort,
   EmbeddedVideoEnginePort,
-  ExternalPlayerPort,
   KeyValueStorePort,
   MediaProxyPort,
 } from "../domain/services/ports";
@@ -18,11 +17,9 @@ import {
   NativeAuthSigner,
   NativeCredentialVault,
   NativeEmbeddedVideoEngine,
-  NativeExternalPlayer,
   NativeMediaProxy,
 } from "../infrastructure/native/nativeAdapters";
 import { FnHttpClient } from "../infrastructure/network/fnHttpClient";
-import { PlayerEngineRegistry } from "../infrastructure/player/playerEngineRegistry";
 import { AuthRepositoryImpl } from "../infrastructure/repositories/authRepositoryImpl";
 import { MediaRepositoryImpl } from "../infrastructure/repositories/mediaRepositoryImpl";
 import { SettingsRepositoryImpl } from "../infrastructure/repositories/settingsRepositoryImpl";
@@ -39,7 +36,6 @@ export interface AppContainer {
   readonly settings: SettingsUseCases;
   readonly proxy: MediaProxyPort;
   readonly embeddedEngine: EmbeddedVideoEnginePort;
-  readonly externalPlayer: ExternalPlayerPort;
   readonly logger: AppLoggerPort;
 }
 
@@ -48,7 +44,6 @@ export interface ContainerOverrides {
   vault?: CredentialVaultPort;
   proxy?: MediaProxyPort;
   embeddedEngine?: EmbeddedVideoEnginePort;
-  externalPlayer?: ExternalPlayerPort;
   logger?: AppLoggerPort;
   store?: KeyValueStorePort;
 }
@@ -60,7 +55,6 @@ export function createAppContainer(overrides: ContainerOverrides = {}): AppConta
   const vault = overrides.vault ?? new NativeCredentialVault();
   const proxy = overrides.proxy ?? new NativeMediaProxy();
   const embeddedEngine = overrides.embeddedEngine ?? new NativeEmbeddedVideoEngine();
-  const externalPlayer = overrides.externalPlayer ?? new NativeExternalPlayer();
   const store = overrides.store ?? new NshKeyValueStore();
 
   const http = new FnHttpClient(signer);
@@ -69,18 +63,16 @@ export function createAppContainer(overrides: ContainerOverrides = {}): AppConta
   const mediaRepo = new MediaRepositoryImpl(http);
   const tagRepo = new TagRepositoryImpl(http);
   const settingsRepo = new SettingsRepositoryImpl(store);
-  const engineRegistry = new PlayerEngineRegistry(embeddedEngine, externalPlayer);
 
   return {
     auth: new AuthUseCases(authRepo, userRepo, vault, proxy),
     home: new HomeUseCases(mediaRepo),
     library: new LibraryUseCases(mediaRepo, tagRepo),
     detail: new DetailUseCases(mediaRepo),
-    playback: new PlaybackUseCases(mediaRepo, authRepo, signer, proxy, externalPlayer),
-    settings: new SettingsUseCases(settingsRepo, engineRegistry),
+    playback: new PlaybackUseCases(mediaRepo, authRepo, signer, proxy),
+    settings: new SettingsUseCases(settingsRepo),
     proxy,
     embeddedEngine,
-    externalPlayer,
     logger,
   };
 }

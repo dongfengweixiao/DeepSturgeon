@@ -8,16 +8,6 @@ import type {
   VideoTrack,
 } from "./media";
 
-export type PlaybackEngineId = "erika-native" | "native-video" | "external-mpv";
-
-export interface PlaybackEngineDescriptor {
-  readonly id: PlaybackEngineId;
-  readonly label: string;
-  readonly description: string;
-  readonly available: boolean;
-  readonly reason?: string;
-}
-
 export interface SkipConfig {
   readonly skipOpeningSeconds: number;
   readonly skipEndingSeconds: number;

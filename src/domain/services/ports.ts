@@ -1,5 +1,3 @@
-import type { PlaybackEngineDescriptor, PlaybackEngineId } from "../entities/playback";
-
 export interface AuthSignerPort {
   buildAuthxHeader(
     path: string,
@@ -22,25 +20,6 @@ export interface MediaProxyPort {
   status(): { running: boolean; port: number };
 }
 
-export interface ExternalLaunchRequest {
-  readonly url: string;
-  readonly title: string;
-  readonly startSeconds: number;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly binaryPath?: string;
-}
-
-export interface ExternalLaunchResult {
-  readonly launched: boolean;
-  readonly pid?: number;
-  readonly message: string;
-}
-
-export interface ExternalPlayerPort {
-  detectMpv(binaryPath?: string): { available: boolean; version: string };
-  launchMpv(request: ExternalLaunchRequest): ExternalLaunchResult;
-}
-
 export interface EmbeddedVideoEnginePort {
   isErikaAvailable(): boolean;
 }
@@ -52,11 +31,6 @@ export interface AppLoggerPort {
   logPath(): string;
   log(level: LogLevel, tag: string, message: string): void;
   tail(maxLines?: number): string;
-}
-
-export interface PlayerEngineRegistryPort {
-  listEngines(mpvPath?: string): readonly PlaybackEngineDescriptor[];
-  getEngine(id: PlaybackEngineId, mpvPath?: string): PlaybackEngineDescriptor;
 }
 
 export interface KeyValueStorePort {

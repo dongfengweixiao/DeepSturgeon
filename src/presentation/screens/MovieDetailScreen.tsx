@@ -23,7 +23,6 @@ export function MovieDetailScreen(props: { guid: string }): JSX.Element {
   const loading = signal<boolean>(true);
   const error = signal<string | null>(null);
   const bundle = signal<MovieDetailBundle | null>(null);
-  const launchingMpv = signal<boolean>(false);
 
   async function load(): Promise<void> {
     loading.set(true);
@@ -69,39 +68,10 @@ export function MovieDetailScreen(props: { guid: string }): JSX.Element {
     store.notify(next ? "已标记为已看" : "已标记为未看", "info");
   }
 
-  async function handleExternalMpv(): Promise<void> {
-    const cur = bundle();
-    if (!cur || launchingMpv()) return;
-    launchingMpv.set(true);
-    try {
-      const playGuid = cur.detail.playItemGuid || cur.detail.guid;
-      const sessionRes = await store.container.playback.resolveSession({
-        itemGuid: playGuid,
-        settings: store.settings(),
-      });
-      if (!sessionRes.ok) {
-        store.notify(sessionRes.error.message, "error");
-        return;
-      }
-      const launchRes = await store.container.playback.launchExternalMpv(
-        sessionRes.value,
-        sessionRes.value.source.startSeconds,
-        store.settings().mpvPath,
-      );
-      store.notify(launchRes.message, launchRes.launched ? "success" : "error");
-    } finally {
-      launchingMpv.set(false);
-    }
-  }
-
   function handlePlay(): void {
     const cur = bundle();
     if (!cur) return;
     const playGuid = cur.detail.playItemGuid || cur.detail.guid;
-    if (store.settings().preferredEngine === "external-mpv") {
-      void handleExternalMpv();
-      return;
-    }
     store.router.push({ name: "player", guid: playGuid });
   }
 
@@ -224,13 +194,6 @@ export function MovieDetailScreen(props: { guid: string }): JSX.Element {
                           }
                           disabled={!detail().canPlay}
                           onPress={handlePlay}
-                        />
-                        <ActionButton
-                          label={launchingMpv() ? "正在启动 mpv…" : "外部 mpv 播放"}
-                          variant="secondary"
-                          busy={launchingMpv()}
-                          disabled={!detail().canPlay}
-                          onPress={() => void handleExternalMpv()}
                         />
                         <ActionButton
                           label={detail().isFavorite ? "★ 已收藏" : "☆ 收藏"}

@@ -11,8 +11,6 @@ import {
   signal,
   Text,
   untracked,
-  Video,
-  type VideoRef,
   View,
 } from "nsh";
 import { Button, Slider } from "nsh/base";
@@ -48,10 +46,7 @@ export function PlayerScreen(props: {
   subtitleGuid?: string;
 }): JSX.Element {
   const store = AppStoreContext();
-  // Engine choice is fixed for this PlayerScreen instance so ErikaPlayerView stays stably mounted.
-  const useErika =
-    store.container.embeddedEngine.isErikaAvailable() &&
-    store.settings().preferredEngine !== "native-video";
+  const erikaAvailable = store.container.embeddedEngine.isErikaAvailable();
 
   const currentGuid = signal<string>(props.guid);
   const loading = signal<boolean>(true);
@@ -84,8 +79,6 @@ export function PlayerScreen(props: {
   const selectedAudioId = signal<number | null>(null);
   const selectedSubtitleId = signal<number | null>(null);
 
-  let videoRef: VideoRef | null = null;
-  let pendingInitialSeek = 0;
   let lastReportedSecond = -1;
   let loadSeq = 0;
   let isScrubbing = false;
@@ -102,6 +95,14 @@ export function PlayerScreen(props: {
     targetGuid: string,
     opts?: { quality?: QualityOption | null; forceHls?: boolean; directErrorReason?: string },
   ): Promise<void> {
+    if (!erikaAvailable) {
+      batch(() => {
+        loading.set(false);
+        error.set("当前平台暂不支持 nsh-erika 视频渲染引擎");
+      });
+      return;
+    }
+
     const seq = ++loadSeq;
     const prev = session();
     if (prev) {
@@ -123,7 +124,7 @@ export function PlayerScreen(props: {
     store.container.logger.log(
       "INFO",
       "PlayerScreen",
-      `loadMedia guid=${targetGuid} useErika=${useErika} forceHls=${Boolean(opts?.forceHls)}`,
+      `loadMedia guid=${targetGuid} forceHls=${Boolean(opts?.forceHls)}`,
     );
 
     const res = await store.container.playback.resolveSession({
@@ -136,7 +137,6 @@ export function PlayerScreen(props: {
       settings: store.settings(),
     });
 
-    // Ignore stale async resolution if user already switched item/quality.
     if (seq !== loadSeq) {
       return;
     }
@@ -160,26 +160,22 @@ export function PlayerScreen(props: {
 
     pendingDirectFallbackReason = null;
     const resolved = res.value;
-    pendingInitialSeek = resolved.source.startSeconds;
     lastReportedSecond = resolved.source.startSeconds;
 
-    // For Erika: direct links stream directly from fnOS via reqwest HttpRangeSource
-    // with custom headers; HLS playlists go through our local Rust proxy so sub-playlists
-    // and segments inherit auth headers seamlessly.
+    // Direct links stream directly from fnOS via erika's HttpRangeSource with auth headers;
+    // HLS playlists go through our local Rust proxy so sub-playlists and segments inherit auth.
     const nextErikaUrl = resolved.source.isDirectLink
       ? resolved.source.directUrl
       : resolved.source.proxiedUrl;
     const nextErikaHeaders = resolved.source.isDirectLink
       ? resolved.source.httpHeaders
       : {};
-    const nextSourceJson = useErika
-      ? JSON.stringify({
-          seq: ++erikaOpenSeq,
-          uri: nextErikaUrl,
-          headers: nextErikaHeaders,
-          startMs: Math.max(0, Math.floor(resolved.source.startSeconds * 1000)),
-        })
-      : "";
+    const nextSourceJson = JSON.stringify({
+      seq: ++erikaOpenSeq,
+      uri: nextErikaUrl,
+      headers: nextErikaHeaders,
+      startMs: Math.max(0, Math.floor(resolved.source.startSeconds * 1000)),
+    });
 
     store.container.logger.log(
       "INFO",
@@ -193,9 +189,7 @@ export function PlayerScreen(props: {
       duration.set(resolved.durationSeconds);
       currentTime.set(resolved.source.startSeconds);
       paused.set(false);
-      if (useErika) {
-        erikaSourceJson.set(nextSourceJson);
-      }
+      erikaSourceJson.set(nextSourceJson);
     });
   }
 
@@ -238,11 +232,7 @@ export function PlayerScreen(props: {
     const maxDur = duration() || session()?.durationSeconds || 0;
     const target = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
     currentTime.set(target);
-    if (useErika) {
-      dispatchErikaCommand({ type: "seek", ms: Math.floor(target * 1000) });
-    } else {
-      videoRef?.seek(target);
-    }
+    dispatchErikaCommand({ type: "seek", ms: Math.floor(target * 1000) });
   }
 
   function selectEmbeddedAudio(trackId: number | null): void {
@@ -287,18 +277,6 @@ export function PlayerScreen(props: {
     store.router.back();
   }
 
-  async function handleLaunchMpv(): Promise<void> {
-    const active = session();
-    if (!active) return;
-    paused.set(true);
-    const res = await store.container.playback.launchExternalMpv(
-      active,
-      currentTime(),
-      store.settings().mpvPath,
-    );
-    store.notify(res.message, res.launched ? "success" : "error");
-  }
-
   function handlePlaybackEnded(): void {
     const active = session();
     const next = active?.nextEpisode;
@@ -313,9 +291,6 @@ export function PlayerScreen(props: {
   function handleVideoError(errMsg: string): void {
     store.container.logger.log("ERROR", "PlayerScreen", `video error: ${errMsg}`);
     const active = session();
-    // Automatic direct-link -> HLS fallback, mirroring FlyNarwhal behavior.
-    // Preserve `directErrorReason` so if fnOS refuses HLS (e.g. error 8192),
-    // the real root cause is shown rather than being masked by 8192.
     if (active && active.source.isDirectLink && !hasFallenBackToHls()) {
       hasFallenBackToHls.set(true);
       store.notify("直链解码异常，正在尝试切换至 HLS 转码流…", "info");
@@ -326,7 +301,7 @@ export function PlayerScreen(props: {
       });
       return;
     }
-    error.set(`播放失败：${errMsg}（可点击右上角使用外部 mpv 播放）`);
+    error.set(`播放失败：${errMsg}`);
   }
 
   // Keyboard shortcuts
@@ -385,7 +360,7 @@ export function PlayerScreen(props: {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <View class="px-2.5 py-1 rounded-full bg-secondary border border-border">
             <Text class="text-muted-foreground font-semibold" style={{ fontSize: 11 }}>
-              {useErika ? "Erika 硬解" : "原生 <Video>"}
+              Erika 硬解
             </Text>
           </View>
 
@@ -424,14 +399,6 @@ export function PlayerScreen(props: {
           </If>
 
           <ActionButton
-            label="外部 mpv"
-            variant="secondary"
-            small
-            disabled={session() === null}
-            onPress={() => void handleLaunchMpv()}
-          />
-
-          <ActionButton
             label={isFullscreen() ? "退出全屏" : "全屏"}
             variant="ghost"
             small
@@ -443,85 +410,47 @@ export function PlayerScreen(props: {
       {/* Main video canvas + optional episode drawer */}
       <View style={{ flex: 1, flexDirection: "row" }}>
         <View style={{ flex: 1, position: "relative", backgroundColor: "#000000" }}>
-          {useErika ? (
-            // Keep <ErikaPlayerView> permanently mounted so GPU/decoder engine never
-            // recreates on loading/session/episode changes.
-            <ErikaPlayerView
-              sourceJson={erikaSourceJson()}
-              commandJson={erikaCommandJson()}
-              playing={!paused()}
-              muted={muted()}
-              volume={volume()}
-              rate={rate()}
-              style={{ flex: 1, width: "100%", height: "100%" }}
-              onStateChange={(e) => {
-                playerState.set(e.value);
-              }}
-              onProgress={(e) => {
-                if (!isScrubbing) {
-                  currentTime.set(e.value.positionMs / 1000);
-                }
-                if (typeof e.value.durationMs === "number" && e.value.durationMs > 0) {
-                  duration.set(e.value.durationMs / 1000);
-                }
-              }}
-              onBuffering={(e) => {
-                buffering.set(e.value);
-              }}
-              onTracksChange={(e) => {
-                embeddedTracks.set(e.value);
-                const activeAudio = e.value.find((t) => t.kind === "audio" && t.selected);
-                const activeSub = e.value.find((t) => t.kind === "subtitle" && t.selected);
-                selectedAudioId.set(activeAudio ? activeAudio.id : null);
-                selectedSubtitleId.set(activeSub ? activeSub.id : null);
-              }}
-              onSelectionChange={(e) => {
-                selectedAudioId.set(e.value.audio ?? null);
-                selectedSubtitleId.set(e.value.subtitle ?? null);
-              }}
-              onEnded={() => handlePlaybackEnded()}
-              onError={(e) => handleVideoError(e.value)}
-            />
-          ) : (
-            <If when={!loading() && !error() && session() !== null}>
-              <If when={session()}>
-                {(active) => (
-                  <Video
-                    ref={(node) => {
-                      videoRef = node;
-                    }}
-                    src={active().source.proxiedUrl}
-                    paused={paused()}
-                    muted={muted()}
-                    volume={volume()}
-                    rate={rate()}
-                    controls={false}
-                    style={{ flex: 1, backgroundColor: "#000000" }}
-                    onLoad={(e) => {
-                      if (e.duration > 0) duration.set(e.duration);
-                      if (pendingInitialSeek > 3) {
-                        const target = pendingInitialSeek;
-                        pendingInitialSeek = 0;
-                        videoRef?.seek(target);
-                      }
-                    }}
-                    onProgress={(e) => {
-                      if (!isScrubbing) {
-                        currentTime.set(e.currentTime);
-                      }
-                      if (e.duration > 0) duration.set(e.duration);
-                    }}
-                    onBuffer={(e) => buffering.set(e.isBuffering)}
-                    onEnd={() => handlePlaybackEnded()}
-                    onError={(e) => handleVideoError(e.message)}
-                  />
-                )}
-              </If>
-            </If>
-          )}
+          {/* Keep <ErikaPlayerView> permanently mounted so GPU/decoder session never
+              recreates on loading/session/episode changes. */}
+          <ErikaPlayerView
+            sourceJson={erikaSourceJson()}
+            commandJson={erikaCommandJson()}
+            playing={!paused()}
+            muted={muted()}
+            volume={volume()}
+            rate={rate()}
+            style={{ flex: 1, width: "100%", height: "100%" }}
+            onStateChange={(e) => {
+              playerState.set(e.value);
+            }}
+            onProgress={(e) => {
+              if (!isScrubbing) {
+                currentTime.set(e.value.positionMs / 1000);
+              }
+              if (typeof e.value.durationMs === "number" && e.value.durationMs > 0) {
+                duration.set(e.value.durationMs / 1000);
+              }
+            }}
+            onBuffering={(e) => {
+              buffering.set(e.value);
+            }}
+            onTracksChange={(e) => {
+              embeddedTracks.set(e.value);
+              const activeAudio = e.value.find((t) => t.kind === "audio" && t.selected);
+              const activeSub = e.value.find((t) => t.kind === "subtitle" && t.selected);
+              selectedAudioId.set(activeAudio ? activeAudio.id : null);
+              selectedSubtitleId.set(activeSub ? activeSub.id : null);
+            }}
+            onSelectionChange={(e) => {
+              selectedAudioId.set(e.value.audio ?? null);
+              selectedSubtitleId.set(e.value.subtitle ?? null);
+            }}
+            onEnded={() => handlePlaybackEnded()}
+            onError={(e) => handleVideoError(e.value)}
+          />
 
           {/* Buffering / Opening indicator */}
-          <If when={!loading() && !error() && (buffering() || (useErika && playerState() === "opening"))}>
+          <If when={!loading() && !error() && (buffering() || playerState() === "opening")}>
             <View
               style={{
                 position: "absolute",
@@ -574,8 +503,11 @@ export function PlayerScreen(props: {
               <EmptyView
                 title="视频加载受阻"
                 description={error() ?? "未获取到有效播放流"}
-                actionLabel="使用外部 mpv 播放"
-                onAction={() => void handleLaunchMpv()}
+                actionLabel="重新加载"
+                onAction={() => {
+                  hasFallenBackToHls.set(false);
+                  void loadMedia(currentGuid());
+                }}
               />
             </View>
           </If>
@@ -630,7 +562,7 @@ export function PlayerScreen(props: {
       </View>
 
       {/* Embedded Audio & Subtitle track picker strip (Erika) */}
-      <If when={useErika && showTrackPanel() && (audioTracks().length > 0 || subtitleTracks().length > 0)}>
+      <If when={showTrackPanel() && (audioTracks().length > 0 || subtitleTracks().length > 0)}>
         <View
           class="bg-card border-t border-border"
           style={{ paddingHorizontal: 20, paddingVertical: 10, gap: 10 }}
@@ -788,9 +720,9 @@ export function PlayerScreen(props: {
 
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             {/* Embedded Audio / Subtitle selector (Erika) */}
-            <If when={useErika && (audioTracks().length > 0 || subtitleTracks().length > 0)}>
+            <If when={audioTracks().length > 0 || subtitleTracks().length > 0}>
               <ActionButton
-                label={`音轨/字幕`}
+                label="音轨/字幕"
                 variant={showTrackPanel() ? "secondary" : "ghost"}
                 small
                 onPress={() => {

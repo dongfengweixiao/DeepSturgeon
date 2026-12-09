@@ -68,24 +68,7 @@ export function TvDetailScreen(props: { guid: string }): JSX.Element {
     store.notify(next ? "已收藏该剧集" : "已取消收藏", "success");
   }
 
-  async function playEpisode(ep: EpisodeItem): Promise<void> {
-    if (store.settings().preferredEngine === "external-mpv") {
-      const sessionRes = await store.container.playback.resolveSession({
-        itemGuid: ep.guid,
-        settings: store.settings(),
-      });
-      if (!sessionRes.ok) {
-        store.notify(sessionRes.error.message, "error");
-        return;
-      }
-      const launchRes = await store.container.playback.launchExternalMpv(
-        sessionRes.value,
-        sessionRes.value.source.startSeconds,
-        store.settings().mpvPath,
-      );
-      store.notify(launchRes.message, launchRes.launched ? "success" : "error");
-      return;
-    }
+  function playEpisode(ep: EpisodeItem): void {
     store.router.push({ name: "player", guid: ep.guid });
   }
 

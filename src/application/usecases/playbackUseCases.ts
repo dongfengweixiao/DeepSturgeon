@@ -14,8 +14,6 @@ import { DomainError, err, ok, type Result } from "../../domain/errors/domainErr
 import type { AuthRepository, MediaRepository } from "../../domain/repositories";
 import type {
   AuthSignerPort,
-  ExternalLaunchResult,
-  ExternalPlayerPort,
   MediaProxyPort,
 } from "../../domain/services/ports";
 
@@ -73,7 +71,6 @@ export class PlaybackUseCases {
     private readonly authRepo: AuthRepository,
     private readonly signer: AuthSignerPort,
     private readonly proxy: MediaProxyPort,
-    private readonly externalPlayer: ExternalPlayerPort,
   ) {}
 
   async resolveSession(params: {
@@ -293,34 +290,6 @@ export class PlaybackUseCases {
     if (!session.source.isDirectLink && session.source.rawPlayLink) {
       await this.mediaRepo.quitTranscodeSession(session.source.rawPlayLink);
     }
-  }
-
-  async launchExternalMpv(
-    session: PlaybackSession,
-    startSeconds: number,
-    mpvPath?: string,
-  ): Promise<ExternalLaunchResult> {
-    const authSession = await this.authRepo.loadSession();
-    const headers: Record<string, string> = {};
-    if (authSession?.token) headers["Authorization"] = authSession.token;
-    if (authSession?.cookie) headers["Cookie"] = authSession.cookie;
-
-    // Prefer loopback proxy URL if running so mpv gets seamless header + redirect handling;
-    // still pass auth headers for direct connections.
-    const proxyStatus = this.proxy.status();
-    const targetUrl = proxyStatus.running
-      ? session.source.proxiedUrl
-      : session.source.directUrl;
-
-    return this.externalPlayer.launchMpv({
-      url: targetUrl,
-      title: session.subhead
-        ? `${session.title} - ${session.subhead}`
-        : session.title,
-      startSeconds: Math.max(0, Math.floor(startSeconds)),
-      headers,
-      binaryPath: mpvPath,
-    });
   }
 
   private selectAudio(

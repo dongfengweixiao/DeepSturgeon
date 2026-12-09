@@ -1,7 +1,6 @@
 import {
   AppLogger,
   ErikaEngine,
-  ExternalPlayer,
   FnAuth,
   MediaProxy,
   PasswordVault,
@@ -12,9 +11,6 @@ import type {
   AuthSignerPort,
   CredentialVaultPort,
   EmbeddedVideoEnginePort,
-  ExternalLaunchRequest,
-  ExternalLaunchResult,
-  ExternalPlayerPort,
   LogLevel,
   MediaProxyPort,
 } from "../../domain/services/ports";
@@ -79,43 +75,6 @@ export class NativeMediaProxy implements MediaProxyPort {
   status(): { running: boolean; port: number } {
     const port = MediaProxy.port() || this.currentPort;
     return { running: port > 0, port };
-  }
-}
-
-export class NativeExternalPlayer implements ExternalPlayerPort {
-  detectMpv(binaryPath = "mpv"): { available: boolean; version: string } {
-    const version = ExternalPlayer.detectMpv(binaryPath || "mpv");
-    return {
-      available: version.trim().length > 0,
-      version: version.trim(),
-    };
-  }
-
-  launchMpv(request: ExternalLaunchRequest): ExternalLaunchResult {
-    const raw = ExternalPlayer.launchMpv(
-      request.binaryPath || "mpv",
-      request.url,
-      request.title,
-      Math.max(0, Math.floor(request.startSeconds)),
-      JSON.stringify(request.headers ?? {}),
-    );
-    try {
-      const parsed = JSON.parse(raw) as {
-        launched?: boolean;
-        pid?: number | null;
-        message?: string;
-      };
-      return {
-        launched: Boolean(parsed.launched),
-        pid: typeof parsed.pid === "number" ? parsed.pid : undefined,
-        message: parsed.message || "外部播放器调用完成",
-      };
-    } catch {
-      return {
-        launched: false,
-        message: "无法解析外部播放器启动结果",
-      };
-    }
   }
 }
 
