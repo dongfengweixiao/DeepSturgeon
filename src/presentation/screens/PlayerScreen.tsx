@@ -120,6 +120,12 @@ export function PlayerScreen(props: {
       selectedSubtitleId.set(null);
     });
 
+    store.container.logger.log(
+      "INFO",
+      "PlayerScreen",
+      `loadMedia guid=${targetGuid} useErika=${useErika} forceHls=${Boolean(opts?.forceHls)}`,
+    );
+
     const res = await store.container.playback.resolveSession({
       itemGuid: targetGuid,
       mediaGuid: targetGuid === props.guid ? props.mediaGuid : undefined,
@@ -137,6 +143,11 @@ export function PlayerScreen(props: {
 
     if (!res.ok) {
       const hlsMsg = res.error.message;
+      store.container.logger.log(
+        "ERROR",
+        "PlayerScreen",
+        `resolveSession failed guid=${targetGuid}: ${hlsMsg} (directErr=${pendingDirectFallbackReason ?? "none"})`,
+      );
       const combined = pendingDirectFallbackReason
         ? `直链播放失败：${pendingDirectFallbackReason}；自动回退 HLS 也被服务端拒绝（${hlsMsg}）`
         : hlsMsg;
@@ -169,6 +180,12 @@ export function PlayerScreen(props: {
           startMs: Math.max(0, Math.floor(resolved.source.startSeconds * 1000)),
         })
       : "";
+
+    store.container.logger.log(
+      "INFO",
+      "PlayerScreen",
+      `session resolved title="${resolved.title}" direct=${resolved.source.isDirectLink} start=${resolved.source.startSeconds}s dur=${resolved.durationSeconds}s codec=${resolved.streamInfo.videoStream.codecName}`,
+    );
 
     batch(() => {
       loading.set(false);
@@ -294,7 +311,7 @@ export function PlayerScreen(props: {
   }
 
   function handleVideoError(errMsg: string): void {
-    console.error("[DeepSturgeon][PlayerScreen] video error:", errMsg);
+    store.container.logger.log("ERROR", "PlayerScreen", `video error: ${errMsg}`);
     const active = session();
     // Automatic direct-link -> HLS fallback, mirroring FlyNarwhal behavior.
     // Preserve `directErrorReason` so if fnOS refuses HLS (e.g. error 8192),
@@ -436,7 +453,7 @@ export function PlayerScreen(props: {
               muted={muted()}
               volume={volume()}
               rate={rate()}
-              style={{ flex: 1, backgroundColor: "#000000" }}
+              style={{ flex: 1, width: "100%", height: "100%" }}
               onStateChange={(e) => {
                 playerState.set(e.value);
               }}

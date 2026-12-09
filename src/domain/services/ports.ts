@@ -45,6 +45,15 @@ export interface EmbeddedVideoEnginePort {
   isErikaAvailable(): boolean;
 }
 
+export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
+
+export interface AppLoggerPort {
+  init(): string;
+  logPath(): string;
+  log(level: LogLevel, tag: string, message: string): void;
+  tail(maxLines?: number): string;
+}
+
 export interface PlayerEngineRegistryPort {
   listEngines(mpvPath?: string): readonly PlaybackEngineDescriptor[];
   getEngine(id: PlaybackEngineId, mpvPath?: string): PlaybackEngineDescriptor;

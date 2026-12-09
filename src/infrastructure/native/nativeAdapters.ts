@@ -1,4 +1,5 @@
 import {
+  AppLogger,
   ErikaEngine,
   ExternalPlayer,
   FnAuth,
@@ -7,12 +8,14 @@ import {
 } from "app-native";
 import { DomainError } from "../../domain/errors/domainError";
 import type {
+  AppLoggerPort,
   AuthSignerPort,
   CredentialVaultPort,
   EmbeddedVideoEnginePort,
   ExternalLaunchRequest,
   ExternalLaunchResult,
   ExternalPlayerPort,
+  LogLevel,
   MediaProxyPort,
 } from "../../domain/services/ports";
 
@@ -122,6 +125,40 @@ export class NativeEmbeddedVideoEngine implements EmbeddedVideoEnginePort {
       return ErikaEngine.available();
     } catch {
       return false;
+    }
+  }
+}
+
+export class NativeAppLogger implements AppLoggerPort {
+  init(): string {
+    try {
+      return AppLogger.init();
+    } catch {
+      return "";
+    }
+  }
+
+  logPath(): string {
+    try {
+      return AppLogger.logPath();
+    } catch {
+      return "";
+    }
+  }
+
+  log(level: LogLevel, tag: string, message: string): void {
+    try {
+      AppLogger.log(level, tag, message);
+    } catch {
+      // Ignore logger bridge failures.
+    }
+  }
+
+  tail(maxLines = 120): string {
+    try {
+      return AppLogger.tail(maxLines);
+    } catch {
+      return "";
     }
   }
 }

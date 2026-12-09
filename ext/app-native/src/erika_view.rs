@@ -213,11 +213,12 @@ pub fn ErikaPlayerView(
             CommandRequest, SelectedTracks, VideoCommand, VideoProgress, VideoState, VideoTrack,
         };
 
+        crate::logger::ensure_initialized();
         let player = match nsh_erika::ErikaPlayer::new() {
             Ok(p) => p,
             Err(err) => {
                 let msg: SharedString = format!("Erika 播放器初始化失败：{err}").into();
-                eprintln!("[DeepSturgeon][erika] {msg}");
+                crate::logger::write_line("ERROR", "erika_view", msg.as_str());
                 let err_msg = msg.clone();
                 spawn(async move {
                     cx.emit(ErikaPlayerEvent::Error(err_msg));
@@ -228,6 +229,43 @@ pub fn ErikaPlayerView(
                     .into_element();
             }
         };
+
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_VIEW_ID: AtomicU64 = AtomicU64::new(1);
+        let session_id = NEXT_VIEW_ID.fetch_add(1, Ordering::Relaxed);
+        crate::logger::write_line(
+            "INFO",
+            "erika_view",
+            &format!("ErikaPlayerView mounted (view_id={session_id})"),
+        );
+
+        // Periodic frame/render diagnostics every 2s so black-screen / layout / dma-buf issues
+        // immediately show exact decoded vs rendered frame counts and errors in deepsturgeon.log.
+        let _diag_ticker = stored(set_interval(Duration::from_secs(2), {
+            let p = player.clone();
+            move || {
+                if !p.has_media() {
+                    return;
+                }
+                let prog = p.progress();
+                let counters = p.frame_counters();
+                let (dec, ren) = counters.map_or((0, 0), |c| (c.decoded, c.rendered));
+                crate::logger::write_line(
+                    "INFO",
+                    "erika_view",
+                    &format!(
+                        "stats session={session_id} state={:?} pos={}ms dur={:?} aspect={:?} decoded={} rendered={} last_err={:?}",
+                        p.state(),
+                        prog.position.as_millis(),
+                        prog.duration.map(|d| d.as_millis()),
+                        p.video_aspect(),
+                        dec,
+                        ren,
+                        p.last_error(),
+                    ),
+                );
+            }
+        }));
 
         // Apply initial settings before the first `open`.
         if let Some(vol) = props.volume.get_untracked() {
@@ -257,6 +295,16 @@ pub fn ErikaPlayerView(
             }
             last_opened_seq.set(seq);
 
+            let header_keys: Vec<&str> = headers.iter().map(|(k, _)| k.as_str()).collect();
+            let safe_uri = uri.split('?').next().unwrap_or(&uri);
+            crate::logger::write_line(
+                "INFO",
+                "erika_view",
+                &format!(
+                    "open seq={seq} session={session_id} uri={safe_uri} headers={header_keys:?} start_ms={start_ms}"
+                ),
+            );
+
             let mut req = nsh_erika::MediaRequest::new(uri);
             if !headers.is_empty() {
                 req = req.with_http_headers(headers);
@@ -284,6 +332,11 @@ pub fn ErikaPlayerView(
                     return;
                 }
                 last_cmd_seq.set(parsed.seq);
+                crate::logger::write_line(
+                    "INFO",
+                    "erika_view",
+                    &format!("command seq={} type={} ms={} id={:?}", parsed.seq, parsed.kind, parsed.ms, parsed.id),
+                );
                 let video_cmd = match parsed.kind.as_str() {
                     "seek" => VideoCommand::Seek(Duration::from_millis(parsed.ms)),
                     "selectAudio" => VideoCommand::SelectAudio(parsed.id.filter(|id| *id >= 0)),
@@ -302,43 +355,93 @@ pub fn ErikaPlayerView(
         let volume_prop = props.volume.clone();
         let rate_prop = props.rate.clone();
 
-        nsh_erika::erika_video_for(player)
-            .playing(move || playing_prop.get())
-            .muted(move || muted_prop.get())
-            .volume(move || volume_prop.get().map(|v| v.clamp(0.0, 1.0)))
-            .rate(move || rate_prop.get().filter(|r| *r > 0.0))
-            .command(move || command.get())
-            .on_state_change(move |state: &VideoState| {
-                cx.emit(ErikaPlayerEvent::StateChange(map_state_name(*state)));
-            })
-            .on_progress(move |progress: &VideoProgress| {
-                cx.emit(ErikaPlayerEvent::Progress(ErikaProgressPayload {
-                    position_ms: progress.position_ms,
-                    duration_ms: progress.duration_ms,
-                }));
-            })
-            .on_ended(move || {
-                cx.emit(ErikaPlayerEvent::Ended);
-            })
-            .on_buffering(move |buffering: &bool| {
-                cx.emit(ErikaPlayerEvent::Buffering(*buffering));
-            })
-            .on_tracks_change(move |tracks: &Vec<VideoTrack>| {
-                let mapped = tracks.iter().map(map_track).collect();
-                cx.emit(ErikaPlayerEvent::TracksChange(mapped));
-            })
-            .on_selection_change(move |selection: &SelectedTracks| {
-                cx.emit(ErikaPlayerEvent::SelectionChange(ErikaSelectionPayload {
-                    video: selection.video,
-                    audio: selection.audio,
-                    subtitle: selection.subtitle,
-                }));
-            })
-            .on_error(move |message: &SharedString| {
-                eprintln!("[DeepSturgeon][erika] error: {}", message.as_str());
-                cx.emit(ErikaPlayerEvent::Error(message.clone()));
-            })
+        view()
+            .flex_col()
             .flex_1()
+            .w_full()
+            .h_full()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                crate::logger::write_line(
+                    "INFO",
+                    "erika_view",
+                    &format!(
+                        "outer layout session={session_id} size={:.1}x{:.1}",
+                        bounds.size.width.0, bounds.size.height.0
+                    ),
+                );
+            })
+            .child(
+                nsh_erika::erika_video_for(player)
+                    .playing(move || playing_prop.get())
+                    .muted(move || muted_prop.get())
+                    .volume(move || volume_prop.get().map(|v| v.clamp(0.0, 1.0)))
+                    .rate(move || rate_prop.get().filter(|r| *r > 0.0))
+                    .command(move || command.get())
+                    .on_state_change(move |state: &VideoState| {
+                        let name = map_state_name(*state);
+                        crate::logger::write_line(
+                            "INFO",
+                            "erika_view",
+                            &format!("state session={session_id} -> {}", name.as_str()),
+                        );
+                        cx.emit(ErikaPlayerEvent::StateChange(name));
+                    })
+                    .on_progress(move |progress: &VideoProgress| {
+                        cx.emit(ErikaPlayerEvent::Progress(ErikaProgressPayload {
+                            position_ms: progress.position_ms,
+                            duration_ms: progress.duration_ms,
+                        }));
+                    })
+                    .on_ended(move || {
+                        crate::logger::write_line("INFO", "erika_view", &format!("ended session={session_id}"));
+                        cx.emit(ErikaPlayerEvent::Ended);
+                    })
+                    .on_buffering(move |buffering: &bool| {
+                        crate::logger::write_line(
+                            "INFO",
+                            "erika_view",
+                            &format!("buffering session={session_id} -> {buffering}"),
+                        );
+                        cx.emit(ErikaPlayerEvent::Buffering(*buffering));
+                    })
+                    .on_tracks_change(move |tracks: &Vec<VideoTrack>| {
+                        let mapped: Vec<ErikaTrackPayload> = tracks.iter().map(map_track).collect();
+                        crate::logger::write_line(
+                            "INFO",
+                            "erika_view",
+                            &format!("tracks session={session_id} count={}", mapped.len()),
+                        );
+                        cx.emit(ErikaPlayerEvent::TracksChange(mapped));
+                    })
+                    .on_selection_change(move |selection: &SelectedTracks| {
+                        cx.emit(ErikaPlayerEvent::SelectionChange(ErikaSelectionPayload {
+                            video: selection.video,
+                            audio: selection.audio,
+                            subtitle: selection.subtitle,
+                        }));
+                    })
+                    .on_error(move |message: &SharedString| {
+                        crate::logger::write_line(
+                            "ERROR",
+                            "erika_view",
+                            &format!("error session={session_id}: {}", message.as_str()),
+                        );
+                        cx.emit(ErikaPlayerEvent::Error(message.clone()));
+                    })
+                    .flex_1()
+                    .w_full()
+                    .h_full()
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        crate::logger::write_line(
+                            "INFO",
+                            "erika_view",
+                            &format!(
+                                "video layout session={session_id} size={:.1}x{:.1}",
+                                bounds.size.width.0, bounds.size.height.0
+                            ),
+                        );
+                    }),
+            )
             .into_element()
     }
 

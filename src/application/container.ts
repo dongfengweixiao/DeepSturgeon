@@ -5,6 +5,7 @@ import { LibraryUseCases } from "./usecases/libraryUseCases";
 import { PlaybackUseCases } from "./usecases/playbackUseCases";
 import { SettingsUseCases } from "./usecases/settingsUseCases";
 import type {
+  AppLoggerPort,
   AuthSignerPort,
   CredentialVaultPort,
   EmbeddedVideoEnginePort,
@@ -13,6 +14,7 @@ import type {
   MediaProxyPort,
 } from "../domain/services/ports";
 import {
+  NativeAppLogger,
   NativeAuthSigner,
   NativeCredentialVault,
   NativeEmbeddedVideoEngine,
@@ -38,6 +40,7 @@ export interface AppContainer {
   readonly proxy: MediaProxyPort;
   readonly embeddedEngine: EmbeddedVideoEnginePort;
   readonly externalPlayer: ExternalPlayerPort;
+  readonly logger: AppLoggerPort;
 }
 
 export interface ContainerOverrides {
@@ -46,10 +49,13 @@ export interface ContainerOverrides {
   proxy?: MediaProxyPort;
   embeddedEngine?: EmbeddedVideoEnginePort;
   externalPlayer?: ExternalPlayerPort;
+  logger?: AppLoggerPort;
   store?: KeyValueStorePort;
 }
 
 export function createAppContainer(overrides: ContainerOverrides = {}): AppContainer {
+  const logger = overrides.logger ?? new NativeAppLogger();
+  logger.init();
   const signer = overrides.signer ?? new NativeAuthSigner();
   const vault = overrides.vault ?? new NativeCredentialVault();
   const proxy = overrides.proxy ?? new NativeMediaProxy();
@@ -75,5 +81,6 @@ export function createAppContainer(overrides: ContainerOverrides = {}): AppConta
     proxy,
     embeddedEngine,
     externalPlayer,
+    logger,
   };
 }

@@ -11,19 +11,23 @@ mod auth;
 mod crypto;
 mod erika_view;
 mod launcher;
+mod logger;
 mod proxy;
 
 use auth::FnAuth;
 use crypto::PasswordVault;
 use erika_view::{ErikaEngine, ErikaPlayerView};
 use launcher::ExternalPlayer;
+use logger::AppLogger;
 use nsh_core::prelude::*;
 use proxy::MediaProxy;
 
 /// Registers DeepSturgeon's native modules and components under `"app-native"`.
 #[native_module("app-native")]
 fn native(registry: &mut Registry) {
+    logger::ensure_initialized();
     registry
+        .module::<AppLogger>()
         .module::<FnAuth>()
         .module::<PasswordVault>()
         .module::<MediaProxy>()
@@ -35,6 +39,8 @@ fn native(registry: &mut Registry) {
 #[cfg(target_os = "linux")]
 #[native_components(linux)]
 fn register_components_linux(components: &nsh_erika::PlatformComponents) {
+    logger::ensure_initialized();
+    logger::write_line("INFO", "app_native", "Registering nsh-erika Linux native component (erika.video)");
     nsh_erika::register(components);
 }
 

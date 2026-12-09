@@ -32,8 +32,15 @@ function SettingRow(props: {
 export function SettingsScreen(): JSX.Element {
   const store = AppStoreContext();
   const mpvInput = signal<string>(store.settings().mpvPath);
+  const showLogs = signal<boolean>(false);
+  const logPreview = signal<string>("");
   const proxyStatus = () => store.container.proxy.status();
   const engines = () => store.container.settings.listPlayerEngines(store.settings().mpvPath);
+  const logFilePath = () => store.container.logger.logPath();
+
+  function refreshLogs(): void {
+    logPreview.set(store.container.logger.tail(80) || "暂无日志记录");
+  }
 
   function setTheme(mode: ThemeMode): void {
     void store.updateSettings({ themeMode: mode });
@@ -270,8 +277,43 @@ export function SettingsScreen(): JSX.Element {
           {proxyStatus().running ? `运行中 · 端口 ${proxyStatus().port}` : "待机（登录后自动激活）"}
         </Text>
         <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+          运行日志文件：{logFilePath() || "未初始化"}
+        </Text>
+        <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
           架构：Clean Architecture（Domain / Application / Infrastructure / Presentation + Rust nshm）
         </Text>
+        <View style={{ flexDirection: "row", gap: 8, marginTop: 6 }}>
+          <ActionButton
+            label={showLogs() ? "隐藏日志" : "查看近期日志"}
+            variant="secondary"
+            small
+            onPress={() => {
+              const next = !showLogs();
+              showLogs.set(next);
+              if (next) refreshLogs();
+            }}
+          />
+          <If when={showLogs()}>
+            <ActionButton
+              label="刷新日志"
+              variant="ghost"
+              small
+              onPress={refreshLogs}
+            />
+          </If>
+        </View>
+        <If when={showLogs()}>
+          <View
+            class="bg-background border border-border rounded-lg p-3"
+            style={{ marginTop: 6, maxHeight: 280 }}
+          >
+            <Scroll style={{ flex: 1 }}>
+              <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                {logPreview()}
+              </Text>
+            </Scroll>
+          </View>
+        </If>
       </View>
     </Scroll>
   );
